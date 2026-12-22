@@ -27,7 +27,7 @@ All of the code. We read Apple's to find out what it does, note the values and t
 Not equally sure of everything:
 
 - Most sizes, colours and timings were read. The Dock and the window buttons were then checked against the real thing as well.
-- One of the compressions inside `.car` files was solved by comparing input and output. It gives the same picture as macOS, to the pixel, for everything we compared. There's also a variant with a colour palette that we haven't decoded.
+- One of the compressions inside `.car` files was solved by comparing input and output. Of the 16 pictures we compared, 14 are identical to what macOS draws. The other two are one small dot at two sizes, off by up to 2 steps out of 255, probably from rounding. There's also a variant with a colour palette that we haven't decoded.
 - The thickness of medium and semibold symbols is fitted. We know the outlines they lie between, but the exact position is an estimate for now.
 - App icons are the weak spot. As far as we can tell, macOS puts them together from layers when it draws them, and we can't do that yet. The finished light pictures in the installer are close, but the edge is a little different and a few apps have paler colours.
 

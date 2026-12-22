@@ -24,7 +24,7 @@ The import tool isn't in the repository yet. The format below has been tested wi
 
 Safari's icon is missing. Safari isn't stored with the other apps, and we can't read the part it's in.
 
-The macOS installer is only read, never changed. The raw files come to about half a gigabyte and will be deleted afterwards. We expect around 90 MB to stay on your disk.
+The macOS installer is only read, never changed. The raw files come to roughly 600 MB and will be deleted afterwards. We expect around 90 MB to stay on your disk.
 
 ## Without an installer
 
