@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Refuses files that may come from macOS. Run it from anywhere in the repository; it looks at every file git knows or would add.
+
+Two rules: some kinds of file are never allowed, and every picture, font or sound has to be listed in ALLOWED, with where it came from.
+A file is judged by its first bytes as well as its name, so renaming one doesn't help.
+"""
+import subprocess
+import sys
+from pathlib import Path
+
+# "path": "who made it, and its license"
+ALLOWED = {}
+
+NEVER = {'.pkg', '.dmg', '.car', '.icns', '.ipsw', '.aea', '.nib', '.loctable', '.metallib', '.dylib'}
+MEDIA = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.heic', '.tif', '.tiff', '.ico', '.svg', '.pdf', '.ttf', '.ttc', '.otf', '.woff', '.woff2',
+         '.aiff', '.caf', '.m4a', '.mp3', '.wav', '.mov', '.mp4', '.webm'}
+NEVER_STARTS = {
+    b'xar!': 'an installer package', b'BOMStore': 'a picture catalogue', b'icns': 'an icon', b'pbzx': 'part of an installer', b'YAA1': 'an Apple Archive',
+    b'AA01': 'an Apple Archive', b'\xcf\xfa\xed\xfe': 'a macOS program', b'\xca\xfe\xba\xbe': 'a macOS program', b'bplist00': 'a property list', b'bvx': 'LZFSE data',
+}
+MEDIA_STARTS = (b'\x89PNG', b'\xff\xd8\xff', b'GIF8', b'%PDF', b'II*\0', b'MM\0*', b'OTTO', b'ttcf', b'true\0', b'\0\1\0\0\0', b'wOFF', b'wOF2', b'FORM', b'caff', b'RIFF', b'ID3')
+
+
+def problem(root, name):
+    path = root / name
+    if path.is_symlink() or not path.is_file():
+        return None
+    with path.open('rb') as file:
+        start = file.read(16)
+    kind = path.suffix.lower()
+    for magic, what in NEVER_STARTS.items():
+        if start.startswith(magic):
+            return f'is {what}'
+    if kind in NEVER:
+        return f'{kind} files are never allowed'
+    if (kind in MEDIA or start.startswith(MEDIA_STARTS) or start[4:8] == b'ftyp') and name not in ALLOWED:
+        return 'is a picture, font, sound or film that ALLOWED in dev/check-apple-files doesn\'t list'
+    return None
+
+
+def main():
+    here = Path(__file__).resolve().parent
+    root = Path(subprocess.run(['git', 'rev-parse', '--show-toplevel'], cwd=here, capture_output=True, text=True, check=True).stdout.strip())
+    listed = subprocess.run(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], cwd=root, capture_output=True, text=True, check=True).stdout
+    names = [name for name in listed.split('\0') if name]
+    found = [(name, why) for name in names if (why := problem(root, name))]
+    for name, why in found:
+        print(f'{name}: {why}', file=sys.stderr)
+    print(f'{len(names)} files checked, {len(found)} refused')
+    return 1 if found else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

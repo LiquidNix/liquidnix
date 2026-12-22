@@ -1,0 +1,21 @@
+name: Something is wrong in the docs
+description: A value, a format or a claim that doesn't match what you know
+body:
+  - type: input
+    id: where
+    attributes:
+      label: Which page?
+    validations:
+      required: true
+  - type: textarea
+    id: found
+    attributes:
+      label: What did you find, and how?
+      description: From the running system, from code, or measured? Please describe it in your own words, and don't paste Apple's code or attach files from macOS.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: macOS version
+      placeholder: "26.7.4 (25G429)"

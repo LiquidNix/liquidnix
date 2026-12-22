@@ -1,0 +1,10 @@
+# Built
+/target/
+/build/
+__pycache__/
+
+# Apple's files never belong here, see CONTRIBUTING.md
+*.pkg
+*.dmg
+*.car
+*.icns

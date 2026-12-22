@@ -1,0 +1,10 @@
+name: Idea or question
+description: Something you'd like to see, or want to know
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What's on your mind?
+      description: For an idea, tell us what you'd use it for. Please don't attach files or screenshots from macOS.
+    validations:
+      required: true
