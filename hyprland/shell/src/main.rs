@@ -13,6 +13,7 @@ mod disks;
 mod draw;
 #[allow(dead_code)] // the clock is liquidnix-lock's
 mod font;
+mod games;
 mod hypr;
 mod idle;
 mod keys;
@@ -110,6 +111,8 @@ liquidnix-shell msg MESSAGE
   volume up|down|mute, brightness up|down   changes it and shows it
 liquidnix-shell set [KEY VALUE]
   Changes a setting, or lists all of them. They are in ~/.config/liquidnix/settings.json, and what runs follows at once.
+liquidnix-shell windows
+  Which app, name and icon each open window has in the Dock.
 liquidnix-shell bar-themes
   Writes the Waybar themes in the size and with the items that are set (../waybar/install.sh).
 liquidnix-shell app-names
@@ -172,6 +175,8 @@ pub enum Event {
     Icon(crate::apps::Warm),
     /// Who has an icon in the bar's tray.
     Trays(Vec<tray::Owner>),
+    /// Something was installed or removed: all apps, and where the icons are.
+    Apps(Vec<App>, apps::Themes),
     /// A right click on an icon in the tray, and then its menu.
     TrayClick(String),
     TrayMenu(String, draw::Rect, Vec<Item>),
@@ -224,6 +229,8 @@ struct Window {
     handle: Handle,
     /// Name of the desktop file, or the window's own id without one.
     app: String,
+    /// Its own id, as it was given.
+    class: String,
     title: String,
     active: bool,
     last_active: u64,
@@ -272,6 +279,10 @@ pub struct State {
     /// Its desktop file.
     folders: String,
     trays: Vec<tray::Owner>,
+    /// The icon theme that was asked for.
+    theme: Option<String>,
+    /// Which state of the installed apps `apps` is.
+    stamp: Vec<Option<std::time::SystemTime>>,
     windows: Vec<Window>,
     counter: u64,
     docks: dock::Docks,
@@ -333,6 +344,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             return Ok(settings::set(&key, settings::parse(&key, &value))?);
         }
         "app-names" => return app_names(),
+        "windows" => return windows(),
         "empty-trash" => {
             let failed = trash::empty();
             return if failed.is_empty() { Ok(()) } else { Err(failed.join("\n").into()) };
@@ -385,7 +397,8 @@ fn run() -> Result<(), Box<dyn Error>> {
     let shm = Shm::bind(&globals, &qh)?;
     let mut event_loop: EventLoop<'static, State> = EventLoop::try_new()?;
     let (sender, receiver) = channel::channel();
-    let apps = apps::load_apps();
+    let mut apps = apps::load_apps();
+    games::begin(&mut apps);
     let folders = if role == "dock" { apps::file_manager() } else { String::new() };
     let mut state = State {
         registry: RegistryState::new(&globals),
@@ -413,6 +426,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         trays: vec![],
         apps,
         icons: Icons::new(theme.as_deref()),
+        theme,
+        stamp: apps::stamp(),
         windows: vec![],
         counter: 0,
         docks: dock::Docks::default(),
@@ -638,9 +653,22 @@ fn quiet(on: Option<bool>) {
     }
 }
 
+/// What the Dock makes of every window, to find out why one has a wrong name or icon.
+fn windows() -> Result<(), Box<dyn Error>> {
+    let mut apps = apps::load_apps();
+    games::begin(&mut apps);
+    let icons = Icons::new(None);
+    for c in hypr::clients() {
+        let a = apps::find(&apps, &c.class);
+        println!("{}\n  name  {}\n  app   {}\n  icon  {}", c.class, a.name, if a.file.is_file() { a.file.display().to_string() } else { a.id.clone() }, icons.file(&a.icon).map_or("none".into(), |p| p.display().to_string()));
+    }
+    Ok(())
+}
+
 /// For Waybar's custom module: one line per change.
 fn app_names() -> Result<(), Box<dyn Error>> {
-    let apps = apps::load_apps();
+    let mut apps = apps::load_apps();
+    games::begin(&mut apps);
     let events = hypr::events().ok_or("Hyprland is not running")?;
     let mut last = None;
     let mut show = |class: &str| {
@@ -799,6 +827,7 @@ impl State {
 
     /// Opens a popup on the named monitor, or on the one with the mouse.
     pub fn open_popup(&mut self, mut popup: Popup, output: Option<String>) {
+        self.look_for_new();
         self.close_popup_only();
         let monitor = hypr::monitor(output.as_deref());
         if let Popup::Menu(menu) | Popup::Bar(menu, ..) = &mut popup {
@@ -1069,6 +1098,20 @@ impl State {
         }
     }
 
+    /// If apps were installed or removed, they are read again on another thread: `Event::Apps`.
+    fn look_for_new(&mut self) {
+        let now = apps::stamp();
+        if now == self.stamp {
+            return;
+        }
+        self.stamp = now;
+        let (theme, sender) = (self.theme.clone(), self.sender.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300)); // an installer writes the icons after the desktop file
+            sender.send(Event::Apps(apps::load_apps(), Icons::look(theme.as_deref())))
+        });
+    }
+
     fn event(&mut self, event: Event) {
         match event {
             Event::Status(s) => {
@@ -1149,6 +1192,14 @@ impl State {
                 self.docks.settled = !first; // the first list has what ran before
                 self.arrange();
                 self.docks.settled = true;
+            }
+            Event::Apps(mut list, themes) => {
+                games::begin(&mut list);
+                self.apps = list;
+                self.icons.renew(themes);
+                self.windows.iter_mut().for_each(|w| w.app = apps::find(&self.apps, &w.class).id);
+                self.arrange();
+                self.dirty();
             }
             Event::TrayClick(at) => {
                 let sender = self.sender.clone();
@@ -1972,7 +2023,7 @@ impl Dispatch<WlKeyboard, ()> for State {
 impl Dispatch<Manager, ()> for State {
     fn event(state: &mut Self, _: &Manager, event: manager::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if let manager::Event::Toplevel { toplevel } = event {
-            state.windows.push(Window { handle: toplevel, app: String::new(), title: String::new(), active: false, last_active: 0 });
+            state.windows.push(Window { handle: toplevel, app: String::new(), class: String::new(), title: String::new(), active: false, last_active: 0 });
         }
     }
     event_created_child!(State, Manager, [manager::EVT_TOPLEVEL_OPCODE => (Handle, ())]);
@@ -1983,7 +2034,11 @@ impl Dispatch<Handle, ()> for State {
         let Some(i) = state.windows.iter().position(|w| w.handle == *handle) else { return };
         match event {
             handle::Event::AppId { app_id } if bar::asks(&app_id) => {}
-            handle::Event::AppId { app_id } => state.windows[i].app = apps::find(&state.apps, &app_id).id,
+            handle::Event::AppId { app_id } => {
+                state.look_for_new();
+                state.windows[i].app = apps::find(&state.apps, &app_id).id;
+                state.windows[i].class = app_id;
+            }
             handle::Event::Title { title } => state.windows[i].title = title,
             handle::Event::State { state: flags } => {
                 let active = flags.chunks_exact(4).any(|b| u32::from_ne_bytes([b[0], b[1], b[2], b[3]]) == handle::State::Activated as u32);
@@ -1993,7 +2048,14 @@ impl Dispatch<Handle, ()> for State {
                 }
                 state.windows[i].active = active;
             }
-            handle::Event::Done => state.arrange(),
+            handle::Event::Done => {
+                // Hyprland may not have listed the window yet when its name came, so its process was not known
+                if state.windows[i].app == state.windows[i].class {
+                    games::retry(&state.windows[i].class);
+                    state.windows[i].app = apps::find(&state.apps, &state.windows[i].class).id;
+                }
+                state.arrange()
+            }
             handle::Event::Closed => {
                 state.windows.remove(i).handle.destroy();
                 state.arrange();

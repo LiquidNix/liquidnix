@@ -49,7 +49,8 @@ pub struct ForceQuit {
 
 impl ForceQuit {
     pub fn new(look: Look) -> Self {
-        let all = apps::load_apps();
+        let mut all = apps::load_apps();
+        crate::games::begin(&mut all);
         let front = hypr::json("activewindow")["class"].as_str().map(|c| apps::find(&all, c).name).unwrap_or_default();
         let mut f = Self { look, all, icons: Icons::new(None), running: vec![], chosen: BTreeSet::from([front.clone()]), last: front, seen: Instant::now(), scroll: 0., asking: false, pressed: None, over: None, near: false, down: 0 };
         f.read();

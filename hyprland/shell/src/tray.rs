@@ -1,6 +1,6 @@
 //! Apps that run without a window. A Wayland compositor only knows windows, but such an app shows an icon in the bar's tray (StatusNotifierItem), and the
 //! owner of that icon is its process. macOS keeps the dot below an app until its process ends, so these get one, too, and Quit ends them.
-use crate::{Action, apps::{self, App}, hypr, menu::Item, settings};
+use crate::{Action, apps::{self, App}, games, hypr, menu::Item, settings};
 use std::{collections::HashMap, fs, sync::mpsc, thread, time::Duration};
 use zbus::{blocking::{Connection, MessageIterator, connection, fdo::DBusProxy, Proxy}, zvariant::{OwnedObjectPath, OwnedValue, Structure, Value}};
 
@@ -14,46 +14,6 @@ pub struct Owner {
     pub flatpak: Option<String>,
 }
 
-fn link(pid: u32, what: &str) -> String {
-    fs::read_link(format!("/proc/{pid}/{what}")).map_or(String::new(), |p| p.to_string_lossy().trim_end_matches(" (deleted)").to_string())
-}
-fn base(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
-}
-/// "app-flatpak-org.x.App-1234.scope" in the name of its control group.
-fn flatpak(cgroup: &str) -> Option<String> {
-    let scope = cgroup.trim().rsplit('/').find_map(|p| p.strip_prefix("app-flatpak-"))?;
-    Some(scope.trim_end_matches(".scope").rsplit_once('-')?.0.to_string())
-}
-
-/// What a process may be called, the surest first.
-fn names(pid: u32, id: &str) -> Vec<String> {
-    let line = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-    let words: Vec<String> = line.split(|b| *b == 0).map(|w| String::from_utf8_lossy(w).to_string()).collect();
-    let program = link(pid, "exe");
-    let mut all = vec![];
-    // Programs that run others: the folder of the app says more, /usr/lib/vesktop/app.asar.
-    if ["electron", "python", "java", "node", "gjs", "bash", "sh", "wine"].iter().any(|r| base(&program).starts_with(r)) {
-        if let Some(path) = words.iter().skip(1).find(|w| w.contains('/') && !w.starts_with('-')) {
-            all.extend([base(path).split('.').next().unwrap_or_default().to_string(), path.rsplit('/').nth(1).unwrap_or_default().to_string()]);
-        }
-    } else {
-        all.push(base(&program).to_string());
-    }
-    all.extend([words.first().map_or(String::new(), |w| base(w).to_string()), id.to_string()]);
-    all.retain(|n| !n.is_empty() && !["lib", "bin", "app", "share", "main", "index"].contains(&n.as_str()));
-    all
-}
-
-/// The app that a process belongs to. None: a helper that is not meant to be seen, such as the network icon.
-fn app(list: &[App], pid: u32, id: &str, windows: &HashMap<u32, String>) -> Option<(String, Option<String>)> {
-    let flat = flatpak(&fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default());
-    let known = |a: &App| a.exec.is_some() && !a.hidden;
-    let by_name = |n: &String| Some(apps::find(list, n)).filter(known).or_else(|| list.iter().find(|a| known(a) && a.exec.as_deref().is_some_and(|e| base(e.split_whitespace().next().unwrap_or_default()) == n)).cloned());
-    let found = flat.as_ref().and_then(by_name).or_else(|| windows.get(&pid).map(|class| apps::find(list, class)).filter(known)).or_else(|| names(pid, id).iter().find_map(by_name));
-    found.map(|a| (a.id, flat))
-}
-
 fn owners(bus: &Connection, list: &[App], windows: &HashMap<u32, String>) -> zbus::Result<Vec<Owner>> {
     let watcher = Proxy::new(bus, WATCHER, "/StatusNotifierWatcher", WATCHER)?;
     let items: Vec<String> = watcher.get_property("RegisteredStatusNotifierItems")?;
@@ -65,7 +25,7 @@ fn owners(bus: &Connection, list: &[App], windows: &HashMap<u32, String>) -> zbu
         let Ok(name) = zbus::names::BusName::try_from(name.to_string()) else { continue };
         let Ok(pid) = who.get_connection_unix_process_id(name.clone()) else { continue };
         let id: String = Proxy::new(bus, name, path.to_string(), "org.kde.StatusNotifierItem").and_then(|p| p.get_property("Id")).unwrap_or_default();
-        if let Some((app, flatpak)) = app(list, pid, &id, windows) && !all.iter().any(|o| o.pid == pid) {
+        if let Some((app, flatpak)) = games::app(list, pid, &id, windows) && !all.iter().any(|o| o.pid == pid) {
             all.push(Owner { pid, app, flatpak });
         }
     }
@@ -392,11 +352,5 @@ mod tests {
     fn menus() {
         assert_eq!((label("_Quit"), label("snake__case _x")), ("Quit".to_string(), "snake_case x".to_string()));
         assert_eq!(shortcut(&["Shift", "Control", "q"].map(String::from)), "⌃⇧Q");
-    }
-
-    #[test]
-    fn flatpaks() {
-        assert_eq!(flatpak("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-com.x.Some_App-12345.scope\n").as_deref(), Some("com.x.Some_App"));
-        assert_eq!(flatpak("0::/user.slice/session-2.scope"), None);
     }
 }

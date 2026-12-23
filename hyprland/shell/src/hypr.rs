@@ -117,6 +117,7 @@ const MINIMIZED: &str = "special:liquidnix-minimized";
 pub struct Client {
     pub address: String,
     pub class: String,
+    pub pid: u32,
     pub title: String,
     pub hidden: bool,
     pub minimized: bool,
@@ -126,7 +127,7 @@ pub fn clients() -> Vec<Client> {
     let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
     let list = json("clients");
     let mapped = list.as_array().map_or(&[][..], |v| v).iter().filter(|c| c["mapped"] == true);
-    mapped.map(|c| Client { address: text(&c["address"]), class: text(&c["class"]), title: text(&c["title"]), hidden: c["workspace"]["name"] == HIDDEN, minimized: c["workspace"]["name"] == MINIMIZED }).collect()
+    mapped.map(|c| Client { address: text(&c["address"]), class: text(&c["class"]), pid: c["pid"].as_i64().and_then(|p| p.try_into().ok()).unwrap_or(0), title: text(&c["title"]), hidden: c["workspace"]["name"] == HIDDEN, minimized: c["workspace"]["name"] == MINIMIZED }).collect()
 }
 
 pub fn hide(c: &Client) {

@@ -1241,7 +1241,7 @@ impl State {
         if app.exec.is_some() {
             let kept = self.docks.pins.iter().any(|a| apps::find(&self.apps, a).id == *id);
             let mut options = vec![Item::new("Keep in Dock", Action::Keep(id.clone())).checked(kept)];
-            if *id != apps::BROWSER {
+            if app.file.is_file() {
                 options.push(Item::new("Open at Login", Action::AtLogin(id.clone())).checked(apps::at_login(app)));
                 options.push(Item::new(format!("Show in {}", self.file_manager), Action::Reveal(id.clone())));
             }

@@ -19,6 +19,8 @@ mod field;
 #[path = "../font.rs"]
 #[allow(dead_code)]
 mod font;
+#[path = "../games.rs"]
+mod games;
 #[path = "../hypr.rs"]
 #[allow(dead_code)]
 mod hypr;
@@ -125,7 +127,7 @@ fn stopped(title: &str, text: &str, icon: &str) -> Result<(), Box<dyn Error>> {
 fn force_quit() -> Result<(), Box<dyn Error>> {
     let open = hypr::json("clients");
     if let Some(c) = open.as_array().and_then(|a| a.iter().find(|c| c["class"] == "liquidnix-ask" && c["title"] == force_quit::TITLE)) {
-        hypr::focus(&hypr::Client { address: c["address"].as_str().unwrap_or_default().into(), class: String::new(), title: String::new(), hidden: false, minimized: false });
+        hypr::focus(&hypr::Client { address: c["address"].as_str().unwrap_or_default().into(), class: String::new(), pid: 0, title: String::new(), hidden: false, minimized: false });
         return Ok(());
     }
     window::run("liquidnix-ask", force_quit::TITLE, |look, _| force_quit::ForceQuit::new(look))

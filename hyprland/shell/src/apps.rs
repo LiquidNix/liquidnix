@@ -1,4 +1,8 @@
 //! Desktop files and icons.
+#[path = "pictures.rs"]
+#[allow(dead_code)] // not every program looks into others
+pub mod pictures;
+
 use cairo::ImageSurface;
 use std::{collections::{HashMap, HashSet}, env, fs, path::{Path, PathBuf}, process::Command};
 
@@ -16,6 +20,8 @@ pub struct App {
     /// The main category of the freedesktop menu, under the name the App Store has for it.
     pub category: &'static str,
     pub wm_class: String,
+    /// It shows other programs, whose windows it can give a name of their own.
+    pub terminal: bool,
 }
 
 pub fn data_home() -> PathBuf {
@@ -45,7 +51,7 @@ fn parse(id: String, text: &str) -> App {
             ("Desktop Entry", "Icon") => app.icon = value,
             ("Desktop Entry", "Exec") => app.exec = Some(command(&value)),
             ("Desktop Entry", "StartupWMClass") => app.wm_class = value,
-            ("Desktop Entry", "Categories") => app.category = category(&value),
+            ("Desktop Entry", "Categories") => (app.category, app.terminal) = (category(&value), value.split(';').any(|c| c == "TerminalEmulator")),
             ("Desktop Entry", "Terminal") => terminal = value == "true",
             ("Desktop Entry", "NoDisplay" | "Hidden") => app.hidden |= value == "true",
             (g, "Name") if g.starts_with("Desktop Action ") => app.actions.last_mut().into_iter().for_each(|a| a.0 = value.clone()),
@@ -101,15 +107,71 @@ pub fn load_apps() -> Vec<App> {
     apps
 }
 
-/// The app with this Wayland app id or desktop file name; an app without a desktop file gets just its id.
+/// What to ask about a window that no desktop file has a name for (games.rs). Only programs that see windows have it.
+static UNKNOWN: std::sync::OnceLock<fn(&[App], &str) -> Option<App>> = std::sync::OnceLock::new();
+#[allow(dead_code)]
+pub fn unknown(look: fn(&[App], &str) -> Option<App>) {
+    let _ = UNKNOWN.set(look);
+}
+
+/// The name of the program that an app starts: not that of a helper, which starts many.
+fn starts(app: &App) -> Option<&str> {
+    let exec = app.exec.as_deref().filter(|e| !e.contains("steam://") && !e.contains("${TERMINAL"))?;
+    let exec = exec.trim_start();
+    // A path in quotes may have spaces
+    let first = match exec.strip_prefix('"') { Some(e) => e.split('"').next(), None => exec.split_whitespace().find(|w| *w != "env" && !w.contains('=')) }?;
+    let name = first.rsplit('/').next()?;
+    let name = name.strip_suffix(".AppImage").or_else(|| name.strip_suffix(".sh")).unwrap_or(name);
+    const HELPERS: [&str; 17] = ["flatpak", "snap", "sh", "bash", "python", "python3", "java", "electron", "wine", "steam", "gtk-launch", "xdg-open", "uwsm", "setsid", "gio", "node", "gjs"];
+    (!name.is_empty() && !HELPERS.contains(&name)).then_some(name)
+}
+
+/// "Gimp-2.10" and "gimp", "Google-chrome" and "Google Chrome": letters and digits only, without a version at the end. "Portal2" is not "Portal".
+fn plain(s: &str) -> String {
+    let s = s.rsplit_once(['-', '_', ' ']).filter(|(_, v)| !v.is_empty() && v.chars().all(|c| c.is_ascii_digit() || c == '.')).map_or(s, |r| r.0);
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// The app with this Wayland app id, X11 class or desktop file name; one that nothing is known of gets just its id.
 pub fn find(apps: &[App], id: &str) -> App {
+    listed(apps, id).or_else(|| UNKNOWN.get().filter(|_| !id.is_empty())?(apps, id)).unwrap_or_else(|| nameless(id))
+}
+/// The same only among the desktop files, for those that `find` asks about the rest: it would ask them again without an end.
+pub fn listed(apps: &[App], id: &str) -> Option<App> {
     // A window of the Finder with a title bar of its own kind
     let id = if id == "liquidnix-finder-info" { "liquidnix-finder" } else { id };
-    let same = |s: &str| s.eq_ignore_ascii_case(id);
-    let last = |s: &str| s.rsplit('.').next().is_some_and(same);
-    let tests: [&dyn Fn(&App) -> bool; 4] = [&|a| a.id == id, &|a| same(&a.id), &|a| same(&a.wm_class), &|a| last(&a.id)];
-    let found = tests.iter().find_map(|t| apps.iter().find(|a| t(a))).cloned();
-    found.unwrap_or(App { id: id.into(), name: id.into(), icon: id.into(), ..Default::default() })
+    let same = |s: &str| !s.is_empty() && s.eq_ignore_ascii_case(id);
+    // org.kde.dolphin: the last part, if it says something
+    let last = |s: &str| s.rsplit_once('.').map(|(_, l)| l.to_string()).filter(|l| l.len() > 2 && !["desktop", "app", "client", "bin", "exe", "main", "x86_64"].contains(&l.to_lowercase().as_str()));
+    let short = last(id).filter(|_| id.matches('.').count() > 1);
+    let bare = plain(id);
+    // The surest first. An app that is meant to be seen comes before a helper with the same class, such as the one that only opens links
+    let bare_entry = |a: &App| a.hidden && a.icon.is_empty(); // a helper that says nothing about itself
+    let tests: [&dyn Fn(&App) -> bool; 10] = [
+        &|a| a.id == id && !bare_entry(a),
+        &|a| !a.hidden && same(&a.wm_class),
+        &|a| same(&a.id) && !bare_entry(a),
+        &|a| same(&a.wm_class) && !bare_entry(a),
+        &|a| a.wm_class.is_empty() && last(&a.id).is_some_and(|l| same(&l)),
+        &|a| !a.hidden && starts(a).is_some_and(same),
+        &|a| short.as_deref().is_some_and(|s| a.id.eq_ignore_ascii_case(s) || (!a.hidden && (a.wm_class.eq_ignore_ascii_case(s) || starts(a).is_some_and(|n| n.eq_ignore_ascii_case(s))))),
+        &|a| !a.hidden && bare.len() > 2 && [&a.id, &a.wm_class, if a.wm_class.is_empty() { &a.name } else { &a.id }].iter().any(|s| plain(s) == bare),
+        &|a| !a.hidden && bare.len() > 2 && starts(a).is_some_and(|n| plain(n) == bare),
+        &|a| same(&a.id) || same(&a.wm_class),
+    ];
+    if id.is_empty() { None } else { tests.iter().find_map(|t| apps.iter().find(|a| t(a))).cloned() }
+}
+/// An app that only its window tells of: org.foo.thing is "Thing".
+pub fn nameless(id: &str) -> App {
+    let name = if id.matches('.').count() > 1 { id.rsplit('.').next().unwrap_or(id) } else { id.strip_suffix(".exe").unwrap_or(id) };
+    let name = name.chars().next().map_or(String::new(), |c| c.to_uppercase().chain(name.chars().skip(1)).collect());
+    App { id: id.into(), name, icon: id.into(), ..Default::default() }
+}
+
+/// When the folders of desktop files last changed: something was installed or removed.
+#[allow(dead_code)] // for programs that stay
+pub fn stamp() -> Vec<Option<std::time::SystemTime>> {
+    data_dirs().into_iter().map(|d| fs::metadata(d.join("applications")).and_then(|m| m.modified()).ok()).collect()
 }
 
 pub fn launch(app: &App) {
@@ -389,13 +451,18 @@ impl Icons {
 
     fn path(&self, name: &str) -> Option<PathBuf> {
         if name.starts_with('/') {
-            return Some(name.into());
+            // A file that is gone may still be in a theme under its name
+            let file = Path::new(name);
+            return if file.is_file() { Some(name.into()) } else { self.path(&file.file_stem()?.to_string_lossy()) };
         }
-        let theme = self.themes.iter().find_map(|t| t.get(name).map(|(_, p)| p.clone()));
+        // Some say "nso.svg", which the rules don't allow
+        let name = name.rsplit_once('.').filter(|(_, e)| ["png", "svg", "xpm"].contains(e)).map_or(name, |n| n.0);
+        let own = self.themes.iter().skip(1).find_map(|t| t.get(name)).filter(|_| self.themes.first().and_then(|t| t.get(name)).is_some_and(|(_, p)| stands_in(name, p)));
+        let theme = own.or_else(|| self.themes.iter().find_map(|t| t.get(name))).map(|(_, p)| p.clone());
         let theme = theme.or_else(|| self.themes.iter().find_map(|t| t.get("applications-other").map(|(_, p)| p.clone())).filter(|_| name == "Apps")); // without the Mac's icons
         theme.or_else(|| {
             let loose = data_dirs().into_iter().flat_map(|d| [d.join("pixmaps"), d.join("icons")]);
-            loose.flat_map(|d| ["svg", "png"].map(|e| d.join(format!("{name}.{e}")))).find(|p| p.is_file())
+            loose.flat_map(|d| ["svg", "png", "xpm", "ico"].map(|e| d.join(format!("{name}.{e}")))).find(|p| p.is_file())
         })
     }
 
@@ -418,7 +485,7 @@ impl Icons {
         let new: Vec<(String, PathBuf)> = names.filter(|n| !self.loaded.contains_key(*n) && seen.insert(n.to_string())).filter_map(|n| Some((n.to_string(), self.path(n).or_else(|| self.path("application-x-executable"))?))).collect();
         std::thread::spawn(move || {
             for (name, path) in new {
-                let Some(mut sizes) = png(&path).and_then(|p| sizes(&p).ok()) else { continue };
+                let Some(mut sizes) = pictures::png(&path).and_then(|p| sizes(&p).ok()) else { continue };
                 let full = sizes.iter_mut().find(|s| s.width() == 128).is_some_and(fills);
                 sizes.retain(|s| s.width() <= limit);
                 let raw = sizes.into_iter().filter_map(|mut s| Some((s.width(), s.data().ok()?.to_vec()))).collect();
@@ -438,6 +505,17 @@ impl Icons {
         if full {
             self.full.insert(name);
         }
+    }
+
+    /// Other themes, or the same with new icons in them.
+    #[allow(dead_code)]
+    pub fn renew(&mut self, themes: Themes) {
+        *self = Self { themes, limit: self.limit, ..Self::of(vec![]) };
+    }
+    /// The file of an icon.
+    #[allow(dead_code)]
+    pub fn file(&self, name: &str) -> Option<PathBuf> {
+        self.path(name)
     }
 
     /// For a display with this scale: what is too small for it is loaded again when it is needed. True if there was a smaller limit.
@@ -464,7 +542,7 @@ impl Icons {
         new.dedup();
         let paths: Vec<Option<PathBuf>> = new.iter().map(|n| self.path(n).or_else(|| self.path("application-x-executable"))).collect();
         let pngs: Vec<Option<Vec<u8>>> = std::thread::scope(|s| {
-            let threads: Vec<_> = paths.iter().map(|p| s.spawn(|| png(p.as_ref()?))).collect();
+            let threads: Vec<_> = paths.iter().map(|p| s.spawn(|| pictures::png(p.as_ref()?))).collect();
             threads.into_iter().map(|t| t.join().ok().flatten()).collect()
         });
         for (name, png) in new.into_iter().zip(pngs) {
@@ -495,6 +573,13 @@ impl Icons {
     pub fn get(&self, name: &str) -> &[ImageSurface] {
         self.loaded.get(name).map_or(&[], |s| s)
     }
+}
+
+/// Apple's icons are also linked under names of Linux programs. For a kind of program ("utilities-terminal") the Mac's own is right, but kitty is not the Terminal: a program
+/// that has an icon of its own keeps it, as any app on a Mac, and only one without gets the Mac's.
+fn stands_in(name: &str, path: &Path) -> bool {
+    const KINDS: [&str; 10] = ["accessories-", "applets-", "applications-", "internet-", "multimedia-", "office-", "preferences-", "system-", "utilities-", "liquidnix-"];
+    path.components().any(|c| c.as_os_str() == "512x512") && path.parent().is_some_and(|p| p.ends_with("apps")) && !KINDS.iter().any(|k| name.starts_with(k))
 }
 
 /// Icons that are only shapes are in folders that `index` leaves out.
@@ -534,14 +619,6 @@ fn resize(image: &ImageSurface, size: i32) -> Result<ImageSurface, cairo::Error>
     Ok(out)
 }
 
-fn png(path: &Path) -> Option<Vec<u8>> {
-    if path.extension()? != "svg" {
-        return fs::read(path).ok();
-    }
-    let out = Command::new("rsvg-convert").args(["-a", "-w", "256", "-h", "256"]).arg(path).output().ok()?;
-    out.status.success().then_some(out.stdout)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -574,6 +651,22 @@ mod tests {
         assert_eq!(counts("3 firefox\n12 org.x.Foo.desktop\nx y\n").collect::<Vec<_>>(), [(3, "firefox"), (12, "org.x.Foo")]);
     }
 
+    #[test]
+    fn windows_and_their_apps() {
+        let app = |id: &str, name: &str, class: &str, exec: &str, hidden: bool| App { id: id.into(), name: name.into(), wm_class: class.into(), exec: Some(exec.into()), hidden, ..App::default() };
+        let all = [
+            App { icon: "code".into(), ..app("com.microsoft.VSCode.UrlHandler", "VS Code - URL", "Code", "/usr/bin/code --open-url", true) }, app("com.microsoft.VSCode", "VS Code", "Code", "/usr/bin/code", false),
+            app("org.gimp.GIMP", "GNU Image Manipulation Program", "", "gimp-3.0", false), app("google-chrome", "Google Chrome", "", "/usr/bin/google-chrome-stable", false),
+            app("org.telegram.desktop", "Telegram", "", "Telegram --", false), app("wsm-macos-com.apple.calculator", "Calculator", "wsm.calculator", "wsm open", false),
+            app("matrix", "", "", "matrix %u", true), App { icon: "m".into(), ..app("matrix-app", "Matrix", "Matrix", "/opt/m", false) }, app("game", "Game", "", "steam steam://rungameid/5", false), app("osu", "osu", "", "\"/home/me/My Apps/osu.AppImage\"", false), app("jet", "IDE", "jetbrains-idea", "env A=b /opt/idea/bin/idea.sh", false),
+        ];
+        let id = |class: &str| find(&all, class).id;
+        for (class, app) in [("Code", "com.microsoft.VSCode"), ("code", "com.microsoft.VSCode"), ("Gimp-2.10", "org.gimp.GIMP"), ("gimp", "org.gimp.GIMP"), ("Google-chrome", "google-chrome"), ("telegram", "org.telegram.desktop"),
+            ("org.telegram.desktop", "org.telegram.desktop"), ("osu", "osu"), ("idea", "jet"), ("osu2", "osu2"), ("matrix", "matrix-app"), ("steam", "steam"), ("calculator", "calculator"), ("com.x.desktop", "com.x.desktop"), ("", "")] {
+            assert_eq!(id(class), app, "{class}");
+        }
+        assert_eq!((find(&all, "org.foo.thing").name, find(&all, "setup.exe").name), ("Thing".to_string(), "Setup".to_string()));
+    }
     #[test]
     fn recent_list() {
         let one = |f: &str, day: u8, app: &str| format!("<bookmark href=\"file:///{f}\" modified=\"2026-01-0{day}\"><info><bookmark:application name=\"x\" exec=\"&apos;/usr/bin/{app} %u&apos;\" count=\"1\"/></info></bookmark>");
