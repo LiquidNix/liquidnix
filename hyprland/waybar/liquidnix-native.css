@@ -1,0 +1,88 @@
+/* The Mac's menu bar with the things of HyDE's bar in it. The places are the ones of liquidnix-menubar.css: a title is 20 from the next, an item has 8 on both
+   sides. liquidnix-shell writes this file in the size that is set, and liquidnix-symbols/ from the Mac's own symbols. */
+@import "liquidnix-ink.css";
+* {
+    border: none;
+    border-radius: 0;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    box-shadow: none;
+    text-shadow: none;
+    font-family: "SF Pro Text", "Inter", "Adwaita Sans", "JetBrainsMono Nerd Font", sans-serif;
+    font-size: 13px;
+    font-weight: 400;
+    color: #ffffff;
+}
+window#waybar { background: rgba(255, 0, 0, 0.004); }
+.modules-left, .modules-center, .modules-right { min-height: NATIVE_HEIGHT; }
+.modules-right { margin-right: 11px; }
+
+#custom-logo { min-width: 14px; padding: 0 10px 0 20px; background-repeat: no-repeat; background-position: 20px center; }
+#custom-app { padding: 0 10px; font-weight: 700; }
+#custom-file, #custom-edit, #custom-view, #custom-window { padding: 0 10px; }
+#window { padding: 0 8px; font-weight: 700; }
+window#waybar.empty #window { padding: 0; }
+
+#workspaces { padding: 0 10px; }
+#workspaces button { min-width: 20px; padding: 0 3px; margin: 7px 1px; border-radius: 12px; background: transparent; }
+/* Only a mark: the plugin draws the highlight and moves it (Workspaces.hpp) */
+#workspaces button.active { background: rgba(0, 0, 255, 0.004); }
+#workspaces button.urgent { background: #ff453a; }
+
+/* The mark tells the plugin where the icons are (TrayClicks.hpp). 6 + 2 + 6 between them */
+#tray { padding: 0 2px; }
+#tray image { padding: 0 6px; background: rgba(0, 255, 0, 0.004); }
+#privacy { padding: 0 8px; }
+#clock, #custom-clock { padding: 0 8px; font-weight: 500; }
+
+/* Symbol, then text */
+#cpu, #memory, #custom-cpuinfo, #custom-gpuinfo, #backlight, #pulseaudio, #battery {
+    padding: 0 8px 0 29px;
+    background-repeat: no-repeat;
+    background-position: 8px center;
+}
+#battery { padding-left: 36px; }
+/* Only a symbol */
+#idle_inhibitor, #network, #pulseaudio.microphone, #pulseaudio.muted, #custom-search, #custom-control-center, #custom-keybindhint, #custom-wallchange, #custom-theme, #custom-wbar, #custom-cliphist, #custom-hyde-menu, #custom-power {
+    min-width: 32px;
+    padding: 0;
+    background-repeat: no-repeat;
+    background-position: center;
+}
+#network { min-width: 38px; }
+#custom-control-center { min-width: 42px; }
+#custom-updates { padding: 0 8px; }
+
+#custom-logo { background-image: url("liquidnix-symbols/bar-logo.png"); }
+#idle_inhibitor { background-image: url("liquidnix-symbols/coffee-off.png"); }
+#idle_inhibitor.activated { background-image: url("liquidnix-symbols/coffee.png"); }
+#cpu { background-image: url("liquidnix-symbols/cpu.png"); }
+#memory { background-image: url("liquidnix-symbols/memory.png"); }
+#custom-cpuinfo { background-image: url("liquidnix-symbols/thermometer.png"); }
+#custom-gpuinfo { background-image: url("liquidnix-symbols/display.png"); }
+#backlight { background-image: url("liquidnix-symbols/sun.png"); }
+#battery { background-image: url("liquidnix-symbols/battery.png"); }
+#network { background-image: url("liquidnix-symbols/ethernet.png"); }
+#network.wifi { background-image: url("liquidnix-symbols/bar-wifi.png"); }
+#network.disconnected, #network.disabled { background-image: url("liquidnix-symbols/bar-wifi-off.png"); }
+#pulseaudio { background-image: url("liquidnix-symbols/speaker-2.png"); }
+#pulseaudio.muted { background-image: url("liquidnix-symbols/speaker-muted.png"); }
+#pulseaudio.microphone { background-image: url("liquidnix-symbols/mic.png"); }
+#pulseaudio.microphone.source-muted { background-image: url("liquidnix-symbols/mic-muted.png"); }
+#custom-search { background-image: url("liquidnix-symbols/bar-search.png"); }
+#custom-control-center { background-image: url("liquidnix-symbols/bar-control-center.png"); }
+#custom-keybindhint { background-image: url("liquidnix-symbols/keyboard.png"); }
+#custom-wallchange { background-image: url("liquidnix-symbols/photo.png"); }
+#custom-theme { background-image: url("liquidnix-symbols/palette.png"); }
+#custom-wbar { background-image: url("liquidnix-symbols/bar.png"); }
+#custom-cliphist { background-image: url("liquidnix-symbols/clipboard.png"); }
+#custom-hyde-menu { background-image: url("liquidnix-symbols/gear.png"); }
+#custom-power { background-image: url("liquidnix-symbols/power.png"); }
+
+tooltip { background: rgba(40, 40, 40, 0.96); border-radius: 10px; }
+tooltip label { padding: 4px; color: #ffffff; }
+menu { background: #2b2b2b; border-radius: 12px; padding: 5px; }
+menuitem { border-radius: 8px; padding: 3px 10px; }
+menuitem:hover { background: #0a84ff; }
+menu label, menuitem label { color: #ffffff; }

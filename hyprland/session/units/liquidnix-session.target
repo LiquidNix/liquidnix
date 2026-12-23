@@ -1,0 +1,9 @@
+[Unit]
+Description=LiquidNix desktop
+# Only our own session starts this, never another Hyprland: nothing of ours is attached to graphical-session.target.
+BindsTo=graphical-session.target
+After=graphical-session.target
+Wants=liquidnix-panels.service liquidnix-dock.service liquidnix-wallpaper.service liquidnix-idle.service liquidnix-finder.service
+Wants=liquidnix-clipboard-text.service liquidnix-clipboard-image.service liquidnix-clipboard-keep.service liquidnix-password.service liquidnix-night.service liquidnix-look.service liquidnix-first.service
+# The Login Items: systemd makes services of the files in the autostart folders and leaves out those for other desktops
+Wants=xdg-desktop-autostart.target

@@ -1,34 +1,27 @@
 # Apple's files
 
-LiquidNix needs a few things only Apple has: the system font, the symbols, the app icons. We can't give them to you. You can take them from a macOS installer you have, and this page explains what happens to it.
-
-The import tool isn't in the repository yet. The format below has been tested with our research tools, and the import will be built on it.
+LiquidNix needs a few things only Apple has: the system font, the symbols, the app icons. We can't give them to you, but your computer can take them out of Apple's installer. This page explains what happens then.
 
 ## Which installer
 
-`InstallAssistant.pkg` of **macOS 26.7.4, build 25G429**. It's the only one we've tried. Others may be packed the same way, but until somebody has checked, the import will refuse them and tell you which version it found.
+`InstallAssistant.pkg` of **macOS 26.7.4, build 25G429**. It's the only one we've tried. Others may be packed the same way, but until somebody has checked, the import refuses them and tells you which version it found.
 
 ## What's taken
 
-| From macOS | Used for | State |
-|---|---|---|
-| `SFNS.ttf`, `SFNSMono.ttf`, `ADTNumeric.ttc` | text, and the clock on the lock screen | works |
-| `CoreGlyphs.bundle` and `CoreGlyphsPrivate.bundle` | symbols in menus, the bar and Control Center | works |
-| `DesignLibrary.framework` | the shapes inside the window buttons | works |
-| pictures of the Settings pages | LiquidNix Settings | one page checked |
-| `Assets.car` of each app | app icons | light ones are close, dark ones don't work |
-| `CoreTypes.bundle` | folders and documents | not checked |
-| account pictures | your account | not checked |
+The fonts, symbols, app icons, folder and document icons, window buttons, pictures of Settings, account pictures, sounds and wallpapers. `liquidnix import` makes LiquidNix's own files from them on your computer and puts them into `/var/lib/liquidnix/apple`, about 50 MB. The fonts are simply the same files.
 
-"Works" means that we made the picture from the installer alone and compared it with what a real macOS draws. The fonts are simply the same files.
+There are two ways:
+
+- `liquidnix import download` fetches only the parts it needs from Apple's own server, about 400 MB instead of 18 GB.
+- `liquidnix import InstallAssistant.pkg` takes them out of an installer you have. The installer is only read.
+
+They belong to Apple and are under [Apple's license](https://www.apple.com/legal/sla/docs/macOSTahoe.pdf), which allows them on Apple's computers only. The setup says so and never fetches them without being told to.
 
 Safari's icon is missing. Safari isn't stored with the other apps, and we can't read the part it's in.
 
-The macOS installer is only read, never changed. The raw files come to roughly 600 MB and will be deleted afterwards. We expect around 90 MB to stay on your disk.
+## Without them
 
-## Without an installer
-
-The desktop is meant to work without one. You'd get a free font, icons from your icon theme and plain window buttons, and you can add the installer whenever you like.
+The desktop works without any of this. You get a free font, icons from your icon theme and plain shapes, and you can run the import whenever you like.
 
 ## Inside the package
 

@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=LiquidNix
+Comment=The macOS desktop on Hyprland
+Exec=/usr/bin/start-hyprland -- --config /usr/share/liquidnix/session/hyprland.lua
+Type=Application
+DesktopNames=LiquidNix;Hyprland;

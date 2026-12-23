@@ -1,0 +1,4 @@
+#!/bin/sh
+# macOS' lock screen; if it can't start or dies while locked, hyprlock. Hyprland keeps the screen covered in between.
+pidof -q liquidnix-lock hyprlock && exit
+/usr/bin/liquidnix-lock || exec hyprlock

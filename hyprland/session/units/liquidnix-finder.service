@@ -1,0 +1,14 @@
+[Unit]
+Description=LiquidNix: the Finder, ready for the first window and for "Show in Folder" of other programs
+PartOf=liquidnix-session.target
+After=liquidnix-session.target
+StartLimitIntervalSec=30
+StartLimitBurst=5
+
+[Service]
+ExecStart=/usr/bin/liquidnix-finder --service
+Restart=on-failure
+RestartSec=300ms
+# What it opens lives on when it ends
+KillMode=process
+Slice=session.slice

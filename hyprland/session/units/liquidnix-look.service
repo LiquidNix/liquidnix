@@ -1,0 +1,15 @@
+[Unit]
+Description=LiquidNix: light or dark, fonts and buttons for other apps
+PartOf=liquidnix-session.target
+After=liquidnix-session.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=LIQUIDNIX_SESSION=1
+ExecStart=/usr/bin/liquidnix-shell look
+# Another desktop after this one keeps its own settings
+ExecStop=/usr/bin/systemctl --user unset-environment DCONF_PROFILE QT_QPA_PLATFORMTHEME
+
+[Install]
+WantedBy=liquidnix-session.target

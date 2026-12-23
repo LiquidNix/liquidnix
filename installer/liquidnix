@@ -1,0 +1,747 @@
+#!/usr/bin/env bash
+# liquidnix: puts the LiquidNix desktop on an Arch computer, checks it, and takes it away again (README.md).
+# Everything that changes the computer goes through change(), and what was there before is written into a record first.
+set -euo pipefail
+shopt -s inherit_errexit
+umask 022
+
+me=$(realpath "$0"); here=$(dirname "$me")
+data=$here; [[ -e $data/packages ]] || data=/usr/share/liquidnix/installer
+R=${LIQUIDNIX_ROOT:-}                    # tests: another folder instead of /, and no rights are used
+state=$R/var/lib/liquidnix/installer     # the computer's record: only root writes it
+record=$state/record
+home_state=${XDG_STATE_HOME:-$HOME/.local/state}/liquidnix
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/liquidnix
+ours=(liquidnix-login.service liquidnix-hold.socket)
+# Everything that shows a login screen and could be switched on. ly is started for one console: ly@tty2
+managers='^(sddm|gdm|lightdm|ly|ly@.+|greetd|lxdm|emptty|plasmalogin|cosmic-greeter|lemurs|xdm|slim|liquidnix-login)\.service$'
+networks='^(NetworkManager|iwd|systemd-networkd|dhcpcd(@.+)?|connman|netctl-auto@.+|wpa_supplicant@.+)\.service$'
+
+apple=$R/var/lib/liquidnix/apple           # Apple's files, as `import` made them: one folder for each time, and a link "current"
+importer=/usr/share/liquidnix/import
+license=https://www.apple.com/legal/sla/docs/macOSTahoe.pdf
+
+session= dry= yes= from= package= login= apps= macos= network= nvidia= user= log=/dev/null
+
+# ---- talking ----
+bold=$'\e[1m' dim=$'\e[2m' red=$'\e[31m' plain=$'\e[0m'
+[[ -t 1 && -z ${NO_COLOR:-} ]] || bold='' dim='' red='' plain=''
+say() { printf '%s\n' "$*"; printf '%s\n' "$*" >> "$log"; }
+title() { say; say "$bold$*$plain"; }
+note() { say "  $*"; }
+die() { say "${red}Stopped:$plain $*" >&2; exit 1; }
+# ask QUESTION first|second FIRST SECOND: says which one. With --yes, or when nobody is there, the one that is named
+ask() {
+    local answer other
+    [[ $2 == first ]] && other=2 || other=1
+    if [[ -n $yes || ! -t 0 ]]; then answer=$((3 - other)); else
+        printf '\n%s\n  1  %s\n  2  %s\n' "$bold$1$plain" "$3" "$4" >&2
+        while :; do
+            read -rp "Number [$((3 - other))]: " answer || die "no answer"
+            answer=${answer:-$((3 - other))}
+            [[ $answer == [12] ]] && break
+        done
+    fi
+    [[ $answer == 1 ]] && echo first || echo second
+}
+sure() { [[ -n $yes ]] || { [[ -t 0 ]] || die "nobody is here to confirm; --yes does it"; local a; read -rp "$1 [y/N] " a; [[ $a == [yY]* ]]; }; }
+
+# ---- changing ----
+root() { if [[ -n $R || $EUID == 0 ]]; then "$@"; else sudo "$@"; fi; }
+# change WHAT COMMAND...: the only way to change something
+change() {
+    local what=$1; shift
+    if [[ -n $dry ]]; then note "would: $what"; return; fi
+    note "$what"
+    printf '+ %s\n' "${*@Q}" >> "$log"
+    local status=0
+    "$@" >> "$log" 2>&1 || status=$?
+    [[ $status == 0 ]] || { tail -n 15 "$log" >&2; die "$what did not work. All of it: $log"; }
+}
+# The record: kind, name, what was there, what we made of it, with tabs between them. The first "before" stays, whatever is done later
+before() { [[ -r $record ]] && awk -F'\t' -v k="$1" -v n="$2" '$1 == k && $2 == n { print $3; f = 1; exit } END { exit !f }' "$record"; }
+made() { [[ -r $record ]] && awk -F'\t' -v k="$1" -v n="$2" '$1 == k && $2 == n { print $4; exit }' "$record"; }
+names() { if [[ -r $record ]]; then awk -F'\t' -v k="$1" '$1 == k { print $2 }' "$record"; fi; }
+write_record() {
+    root mkdir -p "$state"
+    root tee "$record.new" > /dev/null
+    root sync "$record.new"
+    root mv "$record.new" "$record"
+}
+remember() {
+    [[ -z $dry ]] || return 0
+    local a old=$3
+    for a in "$@"; do [[ $a != *$'\t'* && $a != *$'\n'* ]] || die "can't write this down: $a"; done
+    old=$(before "$1" "$2") || old=$3
+    { if [[ -r $record ]]; then awk -F'\t' -v k="$1" -v n="$2" '!($1 == k && $2 == n)' "$record"; fi; printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$old" "$4"; } | write_record
+}
+forget() { [[ -n $dry || ! -r $record ]] || awk -F'\t' -v k="$1" -v n="$2" '!($1 == k && $2 == n)' "$record" | write_record; }
+
+# ---- looking ----
+ctl() { if [[ -n $R ]]; then systemctl --root="$R" "$@"; else systemctl "$@"; fi; }
+enabled() { [[ $(ctl is-enabled "$1" 2> /dev/null || true) == enabled ]]; }
+# The enabled units that match, one per line. Aliases are left out: they are no units of their own
+enabled_like() {
+    {
+        ctl list-unit-files --type=service --state=enabled --no-legend --no-pager 2> /dev/null | awk '$1 !~ /@\.service$/ { print $1 }'
+        # Those for one console, such as ly@tty2, are only in the links: systemd calls ly@.service "enabled" or "indirect"
+        find "$R/etc/systemd/system" -mindepth 2 -type l -name '*@?*.service' -printf '%f\n' 2> /dev/null
+    } | sort -u | grep -E "$1" || true
+}
+login_now() {
+    local all link
+    all=$(enabled_like "$managers")
+    # One that isn't on the list, but has the place
+    link=$(basename "$(readlink "$R/etc/systemd/system/display-manager.service" 2> /dev/null || true)")
+    [[ -z $link ]] || grep -qxF "$link" <<< "$all" || all+=$'\n'$link
+    sed '/^$/d' <<< "$all"
+}
+installed() { pacman -Qq "$1" > /dev/null 2>&1; }
+missing() { pacman -T "$@" 2> /dev/null || true; }
+list() { sed -n "/^\[$1\]/,/^\[/{/^\[/d;s/ *#.*//;/^$/d;p}" "$data/packages"; }
+virtual() { systemd-detect-virt -q --vm || systemd-detect-virt -q --container; }
+graphics() { cat "${LIQUIDNIX_LSPCI:-/dev/null}" 2> /dev/null; [[ -n ${LIQUIDNIX_LSPCI:-} ]] || lspci -nn 2> /dev/null | grep -E '\[03[0-9]{2}\]' || true; }
+
+look() {
+    title "Looking at this computer"
+    [[ $(uname -m) == x86_64 ]] || die "LiquidNix is only built for 64-bit PCs so far (this is $(uname -m))"
+    local id like cards k
+    id=$(. /etc/os-release; echo "${ID:-}"); like=$(. /etc/os-release; echo " ${ID_LIKE:-} ")
+    if [[ $id == arch ]]; then note "Arch Linux"
+    elif [[ $like == *" arch "* ]]; then note "$id, made from Arch. Only Arch itself is tested"
+    else die "this needs Arch Linux (this is ${id:-unknown})"; fi
+    command -v pacman > /dev/null || die "pacman is missing"
+    [[ -d /run/systemd/system ]] || die "the computer has not started with systemd. In arch-chroot this does not work: restart into the new system first"
+    managers_found=$(login_now | grep -v '^liquidnix-login' || true)
+    network_found=$(enabled_like "$networks")
+    note "login screen: ${managers_found:-none}$(enabled liquidnix-login.service && echo ' (ours is on)' || true)" | tr '\n' ' '; say
+    note "network: $(tr '\n' ' ' <<< "${network_found:-nothing}")"
+    laptop=$(compgen -G '/sys/class/power_supply/BAT*' > /dev/null && echo 1 || true)
+    bluetooth=$(compgen -G '/sys/class/bluetooth/*' > /dev/null && echo 1 || true)
+    cards=$(graphics)
+    nvidia_look
+    [[ -z $nvidia_found ]] || note "NVIDIA card without its own driver: see below"
+    if [[ -n $(login_now) ]]; then :; elif grep -qsE 'exec +(Hyprland|start-hyprland|sway|startx|startplasma)' ~/.bash_profile ~/.zprofile ~/.profile; then
+        note "a desktop is started in your shell's profile. It is left as it is"
+    fi
+    if [[ -r $record ]]; then note "LiquidNix has been installed here before"; fi
+}
+
+# ---- NVIDIA ----
+# The packages for its own driver, or in nvidia_not why there are none. Nothing about starting has to be set: the driver shows pictures from the start on by
+# itself (modinfo nvidia_drm: "modeset ... default"), it blocks nouveau, and pacman makes the start image again when it comes and when it goes
+kernels() { cat "$R"/usr/lib/modules/*/pkgbase 2> /dev/null | sort -u; }
+nvidia_look() {
+    local k all; nvidia_found= nvidia_not= nvidia_packages=()
+    all=$(grep -oE '\[10de:[0-9a-f]{4}\]' <<< "$cards" | cut -c7-10 | sort || true)
+    [[ -n $all && -n $(missing NVIDIA-MODULE) && ! -e $R/sys/module/nvidia_drm ]] || return 0
+    nvidia_found=1
+    # Arch only has the open driver, for cards from Turing on. Their numbers begin at 1e00: the driver's own list has none above it among the older ones.
+    # It would also take the free driver away from an older card beside a new one
+    if [[ $((16#${all%%$'\n'*})) -lt $((16#1e00)) ]]; then nvidia_not="this card needs an older driver, which only the AUR has"; return; fi
+    case $(kernels) in
+        linux) nvidia_packages=(nvidia-open) ;;
+        linux-lts) nvidia_packages=(nvidia-open-lts) ;;
+        "") nvidia_not="no kernel of a package was found" ;;
+        *)  nvidia_packages=(nvidia-open-dkms)
+            for k in $(kernels); do
+                if [[ $k == @(linux|linux-lts|linux-zen|linux-hardened) ]]; then nvidia_packages+=("$k-headers")
+                elif ! installed "$k-headers"; then nvidia_packages=(); nvidia_not="the driver has to be built for the kernel $k, and $k-headers is not installed"; return; fi
+            done ;;
+    esac
+}
+
+# ---- the network ----
+# Control Center, the Wi-Fi menu and its password windows speak to NetworkManager. The names of what does the same now, one line
+other_network() { [[ -z $network_found || $network_found == *NetworkManager* ]] || tr '\n' ' ' <<< "${network_found//.service/}" | sed 's/ $//'; }
+# Why it is better left alone: settings that NetworkManager would not have. Nothing: it can be moved
+network_own() {
+    local f
+    if [[ $network_found == *iwd* ]] && grep -qsiE '^[[:space:]]*EnableNetworkConfiguration[[:space:]]*=[[:space:]]*true' "$R/etc/iwd/main.conf"; then echo "/etc/iwd/main.conf lets iwd give out the addresses itself"; return; fi
+    if [[ $network_found == *systemd-networkd* ]]; then
+        for f in "$R"/etc/systemd/network/*.netdev; do [[ -e $f ]] && { echo "${f#"$R"}"; return; }; done
+        f=$(grep -lsE '^[[:space:]]*(Address|Gateway|DNS|Bridge|Bond|VLAN|MACVLAN|Tunnel|DHCPServer)[[:space:]]*=' "$R"/etc/systemd/network/*.network | head -1 || true)
+        [[ -z $f ]] || { echo "${f#"$R"} has settings of its own, such as a fixed address"; return; }
+    fi
+    if [[ $network_found == *dhcpcd* ]] && grep -qsE '^[[:space:]]*(static|interface|nohook|denyinterfaces)' "$R/etc/dhcpcd.conf"; then echo "/etc/dhcpcd.conf has settings of its own"; return; fi
+    if [[ $network_found =~ (connman|netctl|wpa_supplicant) ]]; then echo "its Wi-Fi passwords would have to be typed again"; fi
+}
+iwd_file=/etc/NetworkManager/conf.d/90-liquidnix-iwd.conf
+iwd_text='# LiquidNix: NetworkManager uses iwd, which keeps the networks it knows
+[device]
+wifi.backend=iwd'
+network_ours() {
+    local u
+    if [[ $network_found == *iwd* ]]; then
+        [[ ! -e $R$iwd_file ]] || die "$iwd_file is there already. Nothing was switched"
+        remember file "$iwd_file" none ours
+        change "NetworkManager will use iwd" root install -D -m 644 /dev/stdin "$R$iwd_file" <<< "$iwd_text"
+    fi
+    # NetworkManager writes this file if it is a real one
+    if [[ -f $R/etc/resolv.conf && ! -L $R/etc/resolv.conf ]]; then
+        remember file /etc/resolv.conf kept changed
+        change "keeping a copy of /etc/resolv.conf" root install -D -m 644 "$R/etc/resolv.conf" "$state/resolv.conf"
+    fi
+    # First the new one is on, so at no time none is
+    switch_on NetworkManager.service
+    while read -r u; do [[ -z $u || $u == iwd.service ]] || switch_off "$u"; done <<< "$network_found"
+}
+network_restore() {
+    local u n=0
+    # First the old ones are on again
+    while read -r u; do
+        [[ $u =~ $networks && $(made unit "$u") == disabled ]] || continue
+        n=1
+        if [[ $(ctl is-enabled "$u" 2> /dev/null || true) == disabled ]]; then change "from the next start on: $u" root systemctl ${R:+--root="$R"} enable "$u"; else note "$u was changed since. It stays as it is"; fi
+        forget unit "$u"
+    done < <(names unit)
+    [[ $n == 1 || $(before file "$iwd_file" || true) == none ]] || { note "nothing was changed here"; return; }
+    if [[ $(before unit NetworkManager.service || true) != enabled ]] && made unit NetworkManager.service | grep -q . && enabled NetworkManager.service; then
+        change "not started any more: NetworkManager.service" root systemctl ${R:+--root="$R"} disable NetworkManager.service
+    fi
+    forget unit NetworkManager.service
+    files_back
+}
+files_back() {
+    if [[ $(before file "$iwd_file" || true) == none && -e $R$iwd_file ]]; then
+        if [[ $(< "$R$iwd_file") == "$iwd_text" ]]; then change "removing $iwd_file" root rm "$R$iwd_file"; else note "$iwd_file was changed since. It stays"; fi
+    fi
+    forget file "$iwd_file"
+    if [[ $(before file /etc/resolv.conf || true) == kept && -r $state/resolv.conf && ! -L $R/etc/resolv.conf ]]; then
+        change "/etc/resolv.conf as it was" root cp --no-preserve=mode "$state/resolv.conf" "$R/etc/resolv.conf"
+    fi
+    forget file /etc/resolv.conf
+}
+
+# ---- installing ----
+choose() {
+    if [[ -z $network ]]; then
+        network=keep
+        if [[ -n $(other_network) ]]; then
+            local own answer; own=$(network_own); answer=first; [[ -z $own ]] || answer=second
+            [[ $(ask "The network is made by $(other_network). Wi-Fi in the menu bar needs NetworkManager.${own:+ But $own.}" $answer \
+                "NetworkManager from the next start on$([[ $network_found != *iwd* ]] || echo '. iwd stays below it, with the Wi-Fi networks it knows')" "Keep it. The menu bar then shows no Wi-Fi") == second ]] || network=networkmanager
+        fi
+    fi
+    if [[ -z $login ]]; then
+        if enabled liquidnix-login.service || [[ -z $managers_found ]]; then login=ours
+        elif [[ $(ask "Which login screen? Yours works with LiquidNix too: choose LiquidNix in its list of desktops." first "Keep ${managers_found//$'\n'/, }" "The one of LiquidNix. You can go back with: liquidnix login-manager restore") == first ]]; then login=keep
+        else login=ours; fi
+    fi
+    if [[ -z $nvidia ]]; then
+        nvidia=keep
+        [[ ${#nvidia_packages[@]} == 0 ]] || [[ $(ask "There is an NVIDIA card. NVIDIA's own driver makes much more of it than the free one." first \
+            "Install it (${nvidia_packages[*]}). It counts from the next start" "Keep the free driver") == second ]] || nvidia=driver
+    fi
+    if [[ -z $apps ]]; then
+        apps=no
+        [[ -z $(missing_apps) ]] || [[ $(ask "Install apps for what has none yet: $(missing_apps | tr '\n' ' ')?" first Yes No) == second ]] || apps=yes
+    fi
+    if [[ -z $macos ]]; then
+        macos=no
+        [[ -e $apple/current ]] || [[ $(ask "$(apple_question)" second "Download them from Apple now (about 400 MB)" "Not now. Later: liquidnix import") == second ]] || macos=download
+    fi
+}
+apple_question() {
+    echo "LiquidNix can look exactly like macOS with Apple's own icons, font, symbols, sounds and wallpaper. They are not part of LiquidNix:"
+    echo "this computer takes them out of Apple's macOS installer, straight from Apple's server. They belong to Apple and are under Apple's license,"
+    echo "which allows them on Apple's computers only: $license"
+    echo "Without them LiquidNix uses its own shapes and a free font. Fetch Apple's files?"
+}
+# One line in the list is a kind of file, the app for it, and what else does
+missing_apps() {
+    local kind app others o
+    while read -r kind app others; do
+        for o in $app $others; do installed "$o" && continue 2; done
+        case $kind in x-scheme-handler/* | */*) [[ -z $(xdg-mime query default "$kind" 2> /dev/null) ]] || continue ;; esac
+        echo "$app"
+    done < <(list apps) | sort -u
+}
+wanted() {
+    list session; list import; list build
+    [[ -n $package ]] || list build-only
+    [[ -n $network_found && $network != networkmanager ]] || echo networkmanager
+    [[ -z $bluetooth ]] || list bluetooth
+    if [[ -n $laptop ]] && ! installed tlp && ! installed tuned; then echo power-profiles-daemon; fi
+    installed pulseaudio || list sound
+    [[ $nvidia != driver || ${#nvidia_packages[@]} == 0 ]] || printf '%s\n' "${nvidia_packages[@]}"
+    [[ $apps != yes ]] || missing_apps
+}
+# ---- the setup that is there ----
+# What people or their dots have in the home folder for a desktop. We read and write none of it; the sums show that afterwards
+dots=(hypr hyde noctalia quickshell caelestia DankMaterialShell illogical-impulse ml4w niri sway ags eww waybar rofi wofi fuzzel dunst mako swaync kitty alacritty foot ghostty uwsm gtk-3.0 gtk-4.0 qt5ct qt6ct Kvantum kdeglobals mimeapps.list)
+dots_there() { local d; for d in "${dots[@]}"; do [[ ! -e ${XDG_CONFIG_HOME:-$HOME/.config}/$d ]] || printf '%s\n' "$d"; done; }
+dots_sums() { local d; dots_there | while read -r d; do find -H "${XDG_CONFIG_HOME:-$HOME/.config}/$d" -type f -exec sha256sum {} + 2> /dev/null || true; done | sort; }
+# Our places outside the home folder. pacman refuses to write over another's file, but only after everything has been updated and built
+conflicts() {
+    local f owner taken=
+    ! installed liquidnix || return 0
+    for f in "$R"/usr/{lib,share}/liquidnix "$R"/usr/bin/{liquidnix,liquidnix-greeter,liquidnix-{shell,settings,lock,ask,finder,login}} "$R"/usr/share/{wayland-sessions/liquidnix.desktop,xdg-desktop-portal/liquidnix-portals.conf,icons/macos,icons/macos-dark,fonts/liquidnix} "$R"/usr/lib/systemd/system/liquidnix-login.service; do
+        [[ -e $f || -L $f ]] || continue
+        owner=$(pacman -Qqo "$f" 2> /dev/null || true); taken+=$'\n'"  $f (${owner:-of no package})"
+    done
+    [[ -z $taken ]] || die "something else has the places LiquidNix needs. Nothing was changed. Remove or move these first:$taken"
+}
+show() {
+    title "What will happen"
+    local there; there=$(dots_there | tr '\n' ' ')
+    [[ -z $there ]] || note "your setup in ~/.config stays, and stays a choice at login. LiquidNix neither reads nor changes: $there"
+    mapfile -t new < <(missing $(wanted) | sort -u)
+    if [[ ${#new[@]} -gt 0 ]]; then note "packages: a full update of Arch, and these ${#new[@]}: ${new[*]}"; else note "packages: a full update of Arch, nothing else is missing"; fi
+    if [[ -n $package ]]; then note "LiquidNix: $(basename "$package")"; else note "LiquidNix is built from $(basename "$from"). That takes some minutes"; fi
+    if [[ $login == keep ]]; then note "login screen: ${managers_found//$'\n'/, } stays"
+    elif [[ -n $managers_found ]]; then note "login screen: ours from the next start on. ${managers_found//$'\n'/, } stays installed"
+    else note "login screen: ours from the next start on"; fi
+    [[ -n $network_found ]] || note "network: NetworkManager from the next start on, since nothing else is enabled"
+    if [[ -n $(other_network) ]]; then
+        if [[ $network == networkmanager ]]; then note "network: NetworkManager from the next start on, in place of $(other_network)$([[ $network_found != *iwd* ]] || echo '; iwd stays below it'). Until then nothing changes"
+        else note "network: $(other_network) stays. The menu bar can't show Wi-Fi then; it needs NetworkManager"; fi
+    fi
+    ! installed pulseaudio || note "sound: PulseAudio stays"
+    if [[ -n $nvidia_found ]]; then
+        if [[ -n $nvidia_not ]]; then note "NVIDIA: the free driver stays, because $nvidia_not: https://wiki.archlinux.org/title/NVIDIA"
+        elif [[ $nvidia == driver ]]; then note "NVIDIA: its own driver from the next start on (${nvidia_packages[*]})"
+        else note "NVIDIA: the free driver stays"; fi
+    fi
+    case $macos in
+        no) if [[ -e $apple/current ]]; then note "Apple's files: they stay as they are"; else note "Apple's files: none. LiquidNix uses its own shapes and a free font. Later: liquidnix import"; fi ;;
+        download) note "Apple's files: about 400 MB from Apple's server at the end, and 50 MB stay in /var/lib/liquidnix/apple" ;;
+        *) note "Apple's files: out of $macos" ;;
+    esac
+    note "nothing in your home folder is changed, except new folders for LiquidNix"
+    virtual || note "this is an early version, tried in virtual machines so far. If the desktop doesn't come up: Ctrl+Alt+F3, log in, and liquidnix uninstall takes it away"
+}
+guard() {
+    [[ -z $R ]] || return 0
+    # The window of the first start: LiquidNix is on this computer already
+    [[ -z $session ]] || ! installed liquidnix || return 0
+    [[ $EUID != 0 || -n $dry ]] || die "run this as your own user, not as root"
+}
+rights() {
+    [[ -z $dry && -z $R ]] || return 0
+    command -v sudo > /dev/null || die "sudo is missing"
+    sudo -v || die "this needs your password for sudo"
+    # The build takes longer than sudo remembers
+    ( trap - EXIT; while kill -0 $$ 2> /dev/null; do sudo -n -v 2> /dev/null || true; sleep 50; done ) < /dev/null > /dev/null 2>&1 & # not our output: whoever reads it would wait for the last sleep
+    keeper=$!
+}
+packages() {
+    title "Packages"
+    if [[ -z $dry && ! -e $state/packages.before ]]; then
+        root mkdir -p "$state"
+        pacman -Qqe | root tee "$state/explicit.before" > /dev/null
+        pacman -Qq | root tee "$state/packages.before.new" > /dev/null
+        root mv "$state/packages.before.new" "$state/packages.before"
+    fi
+    local p
+    mapfile -t new < <(missing $(wanted) | sort -u)
+    # One line for all, before they come: a run that is cut off in the middle has to know them too
+    for p in ${new[@]+"${new[@]}"}; do remember package "$p" none installed; done
+    change "updating Arch${new[*]:+ and installing ${#new[@]} packages}" root pacman -Syu --noconfirm --needed ${new[@]+"${new[@]}"}
+    # Removed together with LiquidNix then, unless something else needs them
+    local own; own=$(missing_apps_all)
+    mapfile -t new < <(for p in ${new[@]+"${new[@]}"}; do grep -qxF "$p" <<< "$own" || echo "$p"; done)
+    [[ ${#new[@]} == 0 ]] || change "marking them as needed by LiquidNix" root pacman -D --asdeps "${new[@]}"
+}
+missing_apps_all() { list apps | awk '{ print $2 }'; }
+build() {
+    title "LiquidNix"
+    if [[ -z $package ]]; then
+        local dir=$cache/build
+        if [[ -z $dry ]]; then
+            [[ -d $dir ]] && rm -rf "${dir:?}"
+            mkdir -p "$dir" "$cache/packages"
+            tar -xzf "$from" -C "$dir" --strip-components=2 liquidnix/installer/PKGBUILD
+            tar -xzOf "$from" liquidnix/version > "$dir/version"
+            [[ $(< "$dir/version") =~ ^[0-9][0-9a-z.]*$ ]] || die "$from is no release of LiquidNix"
+            cp "$from" "$dir/liquidnix.tar.gz"
+        fi
+        change "building it" env -C "$dir" PKGDEST="$cache/packages" makepkg --force --noconfirm
+        [[ -n $dry ]] || package=$(env -C "$dir" PKGDEST="$cache/packages" makepkg --packagelist | head -1)
+        [[ -n $dry ]] || rm -rf "${dir:?}"
+    fi
+    remember package liquidnix none installed
+    change "installing it" root pacman -U --noconfirm "$package"
+    [[ -n $dry || -n $R ]] || settle
+}
+# A session of ours that runs meanwhile sees its settings disappear for a moment, and Hyprland would show that until the next login. "configerrors" doesn't list it
+settle() {
+    local d i pid; sleep 1
+    for d in "${XDG_RUNTIME_DIR:-/nonexistent}"/hypr/*/; do
+        i=$(basename "$d"); pid=$(head -1 "$d/hyprland.lock" 2> /dev/null || true)
+        [[ $pid =~ ^[0-9]+$ ]] && tr '\0' ' ' 2> /dev/null < "/proc/$pid/cmdline" | grep -q '/usr/share/liquidnix/session/' || continue
+        # The plugin with its first name must not get a second one beside it: only the notice goes
+        if hyprctl -i "$i" plugin list 2> /dev/null | grep -q '^Plugin macosui '; then hyprctl -i "$i" seterror disable; else hyprctl -i "$i" reload; fi > /dev/null 2>&1 || true
+    done
+}
+switch_on() {
+    enabled "$1" && return
+    remember unit "$1" "$(ctl is-enabled "$1" 2> /dev/null || true)" enabled
+    change "from the next start on: $1" root systemctl ${R:+--root="$R"} enable "$1"
+}
+switch_off() {
+    remember unit "$1" enabled disabled
+    change "not started any more: $1 (it stays installed)" root systemctl ${R:+--root="$R"} disable "$1"
+}
+services() {
+    title "Services"
+    [[ -n $network_found ]] || switch_on NetworkManager.service
+    [[ -z $(other_network) || $network != networkmanager ]] || network_ours
+    [[ -z $bluetooth ]] || switch_on bluetooth.service
+    ! installed power-profiles-daemon || switch_on power-profiles-daemon.service
+    [[ $login == keep ]] || login_ours
+    local target; target=$(ctl get-default)
+    if [[ $target != graphical.target && -n $(login_now) ]]; then
+        remember target default "$target" graphical.target
+        change "the computer starts with the login screen" root systemctl ${R:+--root="$R"} set-default graphical.target
+    fi
+}
+# Nothing is started or stopped: whoever runs this may be inside the old one
+login_ours() {
+    local u f
+    if enabled liquidnix-login.service; then note "the login screen is ours already"; return; fi
+    if [[ -z $dry ]]; then
+        for f in /usr/bin/greetd /usr/bin/agreety /usr/bin/liquidnix-login /usr/bin/liquidnix-greeter /usr/lib/pam.d/liquidnix-login /usr/share/liquidnix/login/greetd.toml; do
+            [[ -e $R$f ]] || die "the login screen is not complete: $f is missing. Nothing was switched"
+        done
+        [[ -n $R ]] || getent passwd greeter > /dev/null || die "the user greeter is missing. Nothing was switched"
+    fi
+    local old; old=$(login_now)
+    # First the old one goes: they share the name display-manager.service
+    for u in $old; do switch_off "$u"; done
+    for u in "${ours[@]}"; do switch_on "$u"; done
+    [[ -n $dry ]] && return
+    [[ $(basename "$(readlink "$R/etc/systemd/system/display-manager.service")") == liquidnix-login.service && $(login_now) == liquidnix-login.service ]] && return
+    say "It did not work. Going back."
+    login_restore
+    die "the login screen could not be changed; the old one is on again"
+}
+login_restore() {
+    local u n=0
+    for u in "${ours[@]}"; do
+        [[ -z $(before unit "$u" || true) ]] && ! made unit "$u" | grep -q . && continue
+        change "not started any more: $u" root systemctl ${R:+--root="$R"} disable "$u"; forget unit "$u"; n=1
+    done
+    while read -r u; do
+        [[ $(made unit "$u") == disabled && $u =~ $managers ]] || continue
+        n=1
+        # Someone may have chosen another one since
+        if [[ -n $(login_now) ]]; then note "$u stays off: $(login_now | tr '\n' ' ')is on now"
+        elif [[ $(ctl is-enabled "$u" 2> /dev/null || true) == @(disabled|indirect) ]]; then change "from the next start on: $u" root systemctl ${R:+--root="$R"} enable "$u"
+        else note "$u is not installed any more"; fi
+        forget unit "$u"
+    done < <(names unit)
+    [[ $n == 1 ]] || note "nothing to go back to: the login screen was not changed by LiquidNix"
+}
+doctor() {
+    title "Checking"
+    local bad=0 on kept old
+    good() { note "ok    $1"; }
+    wrong() { note "${red}wrong$plain $1"; bad=1; }
+    installed liquidnix && good "installed: $(pacman -Q liquidnix)" || wrong "the package is not installed"
+    if installed liquidnix; then
+        pacman -Qkq liquidnix > /dev/null 2>&1 && good "all its files are there" || wrong "files are missing: $(pacman -Qkq liquidnix | awk '{ print $2 }' | head -3 | tr '\n' ' ')"
+        old=$(missing $(pacman -Qi liquidnix | sed -n 's/^Depends On *: *//p'))
+        [[ -z $old ]] && good "everything it needs is there" || wrong "missing: ${old//$'\n'/ }"
+        kept=$(cat "$R/usr/lib/liquidnix/built-for" 2> /dev/null || true)
+        if [[ $kept == "$(hyprland_now)" ]] || [[ $(cat "$home_state/plugin/built-for" 2> /dev/null || true) == "$(hyprland_now)" ]]; then good "the glass is made for this Hyprland"
+        else note "note  the glass was made for another Hyprland. It is off until it is built again: at your next login, or now with: liquidnix plugin"; fi
+    fi
+    on=$(login_now)
+    case $(grep -c . <<< "$on" || true) in
+        1) good "one login screen: $on" ;;
+        0) wrong "no login screen is on" ;;
+        *) wrong "more than one login screen is on: ${on//$'\n'/, }" ;;
+    esac
+    if [[ -r $apple/current/made.tsv ]]; then
+        old=$(awk -F'\t' '$3 != "" { print $1 }' "$apple/current/made.tsv" | tr '\n' ' ')
+        [[ -z $old ]] && good "Apple's files: macOS build $(< "$apple/current/BUILD")" || note "note  Apple's files: these could not be made: $old"
+    else note "note  Apple's files are not here. LiquidNix uses its own shapes: liquidnix import"; fi
+    if [[ $on == liquidnix-login.service ]]; then
+        enabled liquidnix-hold.socket && good "the wallpaper stays between login and desktop" || wrong "liquidnix-hold.socket is off"
+        installed greetd || wrong "greetd is missing"
+    fi
+    [[ $(ctl get-default) == graphical.target ]] && good "the computer starts with it" || wrong "the computer starts without a login screen"
+    if [[ $(graphics) == *'[10de:'* && -z $(missing NVIDIA-MODULE) ]]; then
+        if [[ -e $R/sys/module/nvidia_drm ]]; then good "NVIDIA's own driver runs"
+        else note "note  NVIDIA's own driver is installed and doesn't run. Restart the computer; if this stays, it was not made for this kernel: $(uname -r)"; fi
+    fi
+    on=$(enabled_like "$networks")
+    [[ -n $on ]] && good "network: ${on//$'\n'/, }" || wrong "no network service is on"
+    return $bad
+}
+hyprland_now() { pacman -Q hyprland aquamarine hyprutils hyprlang hyprcursor hyprgraphics 2> /dev/null; }
+# At the start of a session nobody shows notifications yet. Without one it goes on as well
+in_session() {
+    local i
+    for i in {1..40}; do busctl --user --quiet status org.freedesktop.Notifications > /dev/null 2>&1 && break; sleep .5; done
+    notify-send -a LiquidNix LiquidNix "$1" > /dev/null 2>&1 || true
+}
+# The plugin only fits the Hyprland it was built for (liquidnix.lua looks). This builds one for the Hyprland of now, in the user's own folder.
+plugin() {
+    local now to=$home_state/plugin dir=$cache/plugin tell=say
+    [[ -z $session ]] || tell=in_session
+    now=$(hyprland_now)
+    if [[ $(cat /usr/lib/liquidnix/built-for 2> /dev/null || true) == "$now" ]]; then say "the installed one fits"; return; fi
+    mkdir -p "$to" "$dir"
+    exec 9> "$dir/lock"; flock -n 9 || { say "it is being built already"; return; }
+    if [[ $(cat "$to/built-for" 2> /dev/null || true) != "$now" ]]; then
+        $tell "Hyprland was updated. The glass is being made again for it, which takes a few minutes. Everything else works."
+        cp -r /usr/share/liquidnix/source/. "$dir/"
+        if ! nice -n 10 make -C "$dir/hyprland/plugin" -B -j"$(((($(nproc) + 1)) / 2))" build/liquidnix.so > "$dir/log" 2>&1; then
+            $tell "The glass could not be made for this Hyprland. LiquidNix works without it. What went wrong: $dir/log"
+            return 1
+        fi
+        rm -f "$to/built-for"
+        mv "$dir/hyprland/plugin/build/liquidnix.so" "$to/liquidnix.so"
+        printf '%s\n' "$now" > "$to/built-for"
+        rm -rf "${dir:?}/hyprland" "${dir:?}/prototype"
+    fi
+    # A Hyprland that was started before the update is still the old one
+    if [[ -n $session ]]; then hyprctl plugin load "$to/liquidnix.so" > /dev/null && $tell "The glass is back."; else say "Done. It is used from the next login on."; fi
+}
+start_log() {
+    [[ -z $dry && -z $R ]] || return 0
+    mkdir -p "$home_state/logs"; log=$home_state/logs/$(date +%Y%m%d-%H%M%S).log; : > "$log"
+}
+# A bare Arch has only root and no sudo. Building needs a person, and so does the desktop
+as_person() {
+    local name all dir f; local -a rest=(--from "$from")
+    [[ -z $package ]] || rest=(--package "$package")
+    [[ -z $R ]] || die "not in tests"
+    title "You are root"
+    mapfile -t all < <(getent passwd | awk -F: '$3 >= 1000 && $3 < 60000 { print $1 }')
+    name=$user
+    if [[ -z $name && ${#all[@]} -gt 0 ]]; then
+        if [[ $(ask "Who will use LiquidNix?" first "${all[0]}" "Someone new") == first ]]; then name=${all[0]}; fi
+    fi
+    if [[ -z $name ]]; then
+        [[ -t 0 ]] || die "nobody but root is here. --user NAME makes someone"
+        read -rp "A name for the new user (small letters): " name
+    fi
+    [[ $name =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || die "this can't be a name: $name"
+    note "$name may use sudo (group wheel, /etc/sudoers.d/liquidnix), and everything else runs as $name"
+    sure "Go on?" || { say "Nothing was changed."; exit 0; }
+    change "updating Arch and installing sudo" pacman -Syu --noconfirm --needed sudo
+    if ! getent passwd "$name" > /dev/null; then
+        change "making the user $name" useradd -m -G wheel -s /bin/bash "$name"
+        [[ -t 0 ]] || die "$name needs a password: passwd $name. Then start this again"
+        say "A password for $name:"; until passwd "$name"; do :; done
+    else change "$name may use sudo" usermod -aG wheel "$name"; fi
+    if [[ ! -e /etc/sudoers.d/liquidnix ]]; then
+        dir=$(mktemp -d); echo '%wheel ALL=(ALL:ALL) ALL' > "$dir/liquidnix"
+        visudo -cqf "$dir/liquidnix" || die "sudo does not accept the new rule"
+        change "allowing sudo for the group wheel" install -m 440 "$dir/liquidnix" /etc/sudoers.d/liquidnix
+        rm -rf "${dir:?}"
+    fi
+    # Root's folder can't be read by others
+    dir=$(mktemp -d /var/tmp/liquidnix.XXXXXX); chmod 755 "$dir"
+    if [[ $macos == /* ]] && ! runuser -u "$name" -- test -r "$macos"; then note "$name can't read $macos. Apple's files are left out; later: liquidnix import FILE"; macos=no; fi
+    cp "$me" "$data/packages" "$dir/"; f=${rest[1]}; cp "$f" "$dir/$(basename "$f")"; chmod -R a+rX "$dir"
+    local status=0
+    runuser --pty -l "$name" -c "$(printf '%q ' bash "$dir/liquidnix" install "${rest[0]}" "$dir/$(basename "$f")" ${yes:+--yes} ${login:+--login "$login"} ${apps:+--apps "$apps"} ${network:+--network "$network"} ${macos:+--macos "$macos"})" || status=$?
+    rm -rf "${dir:?}"
+    exit $status
+}
+install_all() {
+    [[ -n $from || -n $package ]] || die "from which release? --from FILE.tar.gz"
+    [[ -z $from || -r $from ]] || die "$from can't be read"
+    [[ -z $package || -r $package ]] || die "$package can't be read"
+    [[ -z $from ]] || from=$(realpath "$from"); [[ -z $package ]] || package=$(realpath "$package")
+    if [[ $EUID == 0 && -z $dry && -z $R ]]; then as_person; fi
+    guard; start_log; look; conflicts; choose; show
+    if [[ -n $dry ]]; then say; say "Nothing was changed."; return; fi
+    say; sure "Go on?" || { say "Nothing was changed."; return; }
+    local sums other; sums=$(dots_sums)
+    rights; packages; build; services; clean
+    other=$(comm -3 <(echo "$sums") <(dots_sums) | sed 's/^[[:space:]]*[0-9a-f]* *//' | sort -u)
+    if [[ -n $other ]]; then note "these files of your setup were changed meanwhile by another program (LiquidNix writes none of them):"; say "$other"
+    elif [[ -n $sums ]]; then note "your setup: $(wc -l <<< "$sums") files compared, all as before"; fi
+    # What went before is complete without it
+    [[ $macos == no ]] || import "$macos" || say "${red}Apple's files are not there.$plain Everything else is. Try again later: liquidnix import"
+    doctor || die "something is not right, see above. All of it: $log"
+    title "Done"; say "Restart the computer, and choose LiquidNix at login."
+}
+# import FILE|download: takes them out as this user, and root only puts the finished ones in their place. What was there before stays until then
+import() {
+    title "Apple's files"
+    local source=$1 new=$cache/apple status=0
+    if [[ -n $dry ]]; then note "would: take them out of $source and put them into $apple"; return; fi
+    [[ -r $importer/import.py ]] || { note "$importer is missing: this LiquidNix is too old"; return 1; }
+    [[ $source != download ]] || source=$(python3 "$importer/import.py" --known | tail -1 | cut -f2)
+    mkdir -p "$cache"; exec 8> "$cache/import.lock"; flock -n 8 || { note "this is running already"; return 1; }
+    rm -rf "${new:?}" "${new:?}".half "${new:?}"-*     # of one that was killed
+    ICON=$importer/icon python3 "$importer/import.py" "$source" "$new" 2>&1 | tee -a "$log" | sed -u 's/^/  /' || true
+    [[ -s $new/BUILD ]] || return 1
+    # In our session there is a window and no terminal: only this step has the rights of root, and the desktop asks for the password
+    if [[ -n $session ]]; then
+        note "putting them into $apple"
+        pkexec "$me" put-apple "$new" || status=1
+        rm -rf "${new:?}"
+        [[ $status == 0 ]] || { note "they could not be put into $apple"; return 1; }
+        systemctl --user try-restart liquidnix-dock.service liquidnix-panels.service liquidnix-wallpaper.service || true
+        in_session "Apple's icons, font and pictures are there. Log out and in again to see them everywhere."
+        return
+    fi
+    put_apple "$new" || status=1
+    rm -rf "${new:?}"
+    return $status
+}
+put_apple() {
+    local new=$1 build to old status=0
+    build=$(< "$new/BUILD"); [[ $build =~ ^[0-9A-Za-z]+$ ]] || return 1
+    to=$apple/$build-$(date +%Y%m%d%H%M%S)
+    # Half of it is never seen: the link changes in one step, when all is there
+    root mkdir -p "$apple" && root cp -r --no-preserve=ownership "$new" "$to" && root chmod -R u=rwX,go=rX "$to" && root ln -sfn "${to##*/}" "$apple/current.new" && root mv -T "$apple/current.new" "$apple/current" || status=1
+    [[ $status == 0 ]] || { note "they could not be put into $apple"; return 1; }
+    root find "$apple" -mindepth 1 -maxdepth 1 -type d ! -name "${to##*/}" -exec rm -rf {} +     # the one before, and halves of killed ones
+    note "they are in $apple"
+    # The list of fonts was made while there was nothing behind the link
+    [[ -n $R ]] || root fc-cache -f /usr/share/fonts >> "$log" 2>&1 || true
+    old=$(awk -F'\t' '$3 != "" { print $1 }' "$to/made.tsv" | tr '\n' ' ')
+    [[ -z $old ]] || note "missing, LiquidNix uses its own: $old"
+}
+# What only the build needed, and wasn't here before
+clean() {
+    local p; local -a gone=()
+    for p in $(list build-only); do [[ $(before package "$p" || true) == none ]] && installed "$p" && gone+=("$p"); done
+    [[ ${#gone[@]} == 0 ]] && return
+    change "removing what only the build needed: ${gone[*]}" root pacman -Rnsu --noconfirm "${gone[@]}"
+    for p in "${gone[@]}"; do forget package "$p"; done
+}
+
+# ---- going back ----
+uninstall() {
+    [[ -r $record ]] || die "there is no record of an installation here"
+    # The package that holds this program goes away while it runs
+    if [[ $me != "${XDG_RUNTIME_DIR:-/tmp}"/liquidnix-uninstall.* && -z $R ]]; then
+        local copy; copy=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/liquidnix-uninstall.XXXXXX")
+        cp "$me" "$data/packages" "$copy/"
+        exec bash "$copy/liquidnix" uninstall ${dry:+--dry-run} ${yes:+--yes}
+    fi
+    guard; start_log
+    title "What will happen"
+    local u p before now target; local -a gone=()
+    while read -r p; do installed "$p" && gone+=("$p"); done < <(names package)
+    if enabled liquidnix-login.service; then note "login screen: back to what was there before"; fi
+    [[ ${#gone[@]} == 0 ]] || note "packages that came with LiquidNix, unless something else needs them: ${gone[*]}"
+    [[ ! -e $apple ]] || note "Apple's files in $apple are deleted. liquidnix import can fetch them again"
+    note "your settings in ~/.config/liquidnix stay"
+    if [[ -z $dry ]]; then sure "Go on?" || { say "Nothing was changed."; return; }; rights; fi
+    title "Services"
+    if [[ -n $(names unit | grep -E "$managers|liquidnix" || true) ]]; then login_restore; fi
+    if [[ -n $(names file) || -n $(names unit | grep -E "$networks" | grep -v '^NetworkManager' || true) ]]; then network_restore; fi
+    while read -r u; do
+        before=$(before unit "$u"); now=$(ctl is-enabled "$u" 2> /dev/null || true)
+        # Only what is still as we made it
+        if [[ $now != "$(made unit "$u")" ]]; then note "$u was changed since. It stays as it is"
+        elif [[ $before != enabled && $now == enabled ]]; then change "not started any more: $u" root systemctl ${R:+--root="$R"} disable "$u"
+        elif [[ $before == enabled && $now != enabled ]]; then change "from the next start on: $u" root systemctl ${R:+--root="$R"} enable "$u"; fi
+        forget unit "$u"
+    done < <(names unit)
+    if target=$(before target default); then
+        [[ $(ctl get-default) != "$(made target default)" ]] || change "the computer starts as before: $target" root systemctl ${R:+--root="$R"} set-default "$target"
+        forget target default
+    fi
+    title "Packages"
+    if [[ ${#gone[@]} -gt 0 ]]; then
+        change "removing them" root pacman -Rnsu --noconfirm "${gone[@]}"
+    fi
+    [[ -n $dry ]] || for p in $(names package); do installed "$p" && note "$p stays, something else needs it"; forget package "$p"; done
+    # What the login screen kept: pictures and who was last. The record goes last
+    change "removing /var/lib/liquidnix" root rm -rf "$R/var/lib/liquidnix"
+    [[ -n $dry ]] || case $here in "${XDG_RUNTIME_DIR:-/tmp}"/liquidnix-uninstall.*) rm -rf "${here:?}" ;; esac
+    title "Done"; say "What LiquidNix kept for you is in ~/.config/liquidnix and ~/.local/state/liquidnix. You can delete both."
+}
+
+usage() {
+    cat <<'H'
+liquidnix install --from RELEASE.tar.gz     puts LiquidNix on this computer
+liquidnix doctor                            says what is wrong, changes nothing
+liquidnix import [InstallAssistant.pkg]     Apple's icons, font and pictures, from Apple's server or from that file
+liquidnix login-manager ours|restore        our login screen, or the one from before
+liquidnix network networkmanager|restore    NetworkManager for the Wi-Fi menu, or what made the network before
+liquidnix update --from RELEASE.tar.gz      a newer LiquidNix, everything else stays as chosen
+liquidnix plugin                            makes the glass again after an update of Hyprland (the session does it by itself)
+liquidnix uninstall                         takes everything away again
+  --dry-run            only says what would happen
+  --yes                takes the safe answer to every question
+  --login ours|keep    answers the question about the login screen
+  --apps yes|no        answers the one about apps
+  --network ANSWER     networkmanager or keep: what makes the network
+  --nvidia ANSWER      driver or keep: NVIDIA's own driver, or the free one
+  --macos ANSWER       Apple's files: download, no, or an InstallAssistant.pkg. --yes alone never downloads them
+  --user NAME          run as root: who will use it
+  --package FILE       a finished package instead of building one
+H
+}
+keeper=
+trap '[[ -z $keeper ]] || kill "$keeper" 2> /dev/null || true' EXIT
+what=${1:-help}; [[ $# == 0 ]] || shift
+[[ $what != @(import|put-apple) || $# == 0 || $1 == -* ]] || { macos=$1; shift; }
+[[ $what != @(login-manager|network) ]] || { sub=${1:-}; [[ $# == 0 ]] || shift; }
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --dry-run) dry=1 ;; --yes) yes=1 ;; --session) session=1 ;; --real-computer) ;; # was needed before the first release
+        --from | --package | --login | --apps | --macos | --network | --nvidia | --user) [[ $# -gt 1 ]] || die "$1 needs a value"; printf -v "${1#--}" %s "$2"; shift ;;
+        *) die "unknown: $1 (liquidnix help)" ;;
+    esac
+    shift
+done
+[[ $login == @(|ours|keep) ]] || die "--login is ours or keep"
+[[ $network == @(|networkmanager|keep) ]] || die "--network is networkmanager or keep"
+[[ $nvidia == @(|driver|keep) ]] || die "--nvidia is driver or keep"
+[[ $apps == @(|yes|no) ]] || die "--apps is yes or no"
+[[ $macos == @(|no|download) ]] || { [[ -r $macos ]] || die "$macos can't be read"; macos=$(realpath "$macos"); }
+case $what in
+    install) install_all ;;
+    update)
+        installed liquidnix || die "LiquidNix is not installed. liquidnix install does that"
+        # The first start is for new people
+        [[ -n $dry ]] || { mkdir -p "$home_state" && touch "$home_state/first-start-done"; }
+        apps=no; network=keep; nvidia=keep; login=keep; macos=${macos:-no}; ! enabled liquidnix-login.service || login=ours
+        install_all ;;
+    import)
+        guard; start_log
+        if [[ -z $macos ]]; then
+            [[ -z $yes ]] || die "--yes does not answer this one: --macos download does"
+            [[ -t 0 ]] || die "nobody is here to answer. --macos download fetches them"
+            [[ $(ask "$(apple_question)" second "Download them from Apple (about 400 MB)" "No") == first ]] || { say "Nothing was changed."; exit 0; }
+            macos=download
+        fi
+        [[ $macos != no ]] || exit 0
+        [[ -n $session ]] || rights
+        import "$macos" || die "Apple's files could not be made. What was there before is still there. All of it: $log"
+        [[ -n $dry ]] || { title "Done"; say "Log out and in again to see them everywhere."; } ;;
+    put-apple)
+        # Started by import through pkexec, never by hand
+        [[ $EUID == 0 && -d $macos ]] || die "liquidnix import does this"
+        put_apple "$macos" ;;
+    plugin) plugin ;;
+    doctor) doctor ;;
+    login-manager)
+        guard; start_log
+        case $sub in
+            ours) rights; login_ours; [[ -n $dry ]] || say "From the next start on." ;;
+            restore) rights; login_restore ;;
+            *) die "ours or restore?" ;;
+        esac ;;
+    network)
+        guard; start_log
+        case $sub in
+            networkmanager)
+                network_found=$(enabled_like "$networks")
+                [[ -n $network_found && -n $(other_network) ]] || { say "It is NetworkManager already."; exit 0; }
+                own=$(network_own)
+                [[ -z $own ]] || { note "careful: $own"; [[ -n $dry ]] || sure "Go on?" || { say "Nothing was changed."; exit 0; }; }
+                rights
+                if [[ -z $R ]] && ! installed networkmanager; then remember package networkmanager none installed; change "installing NetworkManager" root pacman -S --noconfirm --needed networkmanager; fi
+                network_ours; [[ -n $dry ]] || say "From the next start on." ;;
+            restore) rights; network_restore ;;
+            *) die "networkmanager or restore?" ;;
+        esac ;;
+    uninstall) uninstall ;;
+    record) [[ -n $R ]] || die "only for tests"; "${LIQUIDNIX_CALL:?}" ;;
+    help | -h | --help) usage ;;
+    *) die "unknown: $what (liquidnix help)" ;;
+esac

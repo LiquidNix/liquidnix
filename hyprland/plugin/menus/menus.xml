@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Only what menus.c and test/app_menus need of KDE's and GTK's ways to tell a compositor where an app's menus are. Names and order as the toolkits send them. -->
+<protocol name="menus">
+  <interface name="org_kde_kwin_appmenu_manager" version="1">
+    <request name="create"><arg name="id" type="new_id" interface="org_kde_kwin_appmenu"/><arg name="surface" type="object" interface="wl_surface"/></request>
+  </interface>
+  <interface name="org_kde_kwin_appmenu" version="1">
+    <request name="set_address"><arg name="service_name" type="string"/><arg name="object_path" type="string"/></request>
+    <request name="release" type="destructor"/>
+  </interface>
+  <interface name="gtk_shell1" version="1">
+    <request name="get_gtk_surface"><arg name="id" type="new_id" interface="gtk_surface1"/><arg name="surface" type="object" interface="wl_surface"/></request>
+    <request name="set_startup_id"><arg name="startup_id" type="string" allow-null="true"/></request>
+    <request name="system_bell"><arg name="surface" type="object" interface="gtk_surface1" allow-null="true"/></request>
+    <event name="capabilities"><arg name="capabilities" type="uint"/></event>
+  </interface>
+  <interface name="gtk_surface1" version="1">
+    <request name="set_dbus_properties">
+      <arg name="application_id" type="string" allow-null="true"/><arg name="app_menu_path" type="string" allow-null="true"/><arg name="menubar_path" type="string" allow-null="true"/>
+      <arg name="window_object_path" type="string" allow-null="true"/><arg name="application_object_path" type="string" allow-null="true"/><arg name="unique_bus_name" type="string" allow-null="true"/>
+    </request>
+    <request name="set_modal"/>
+    <request name="unset_modal"/>
+    <request name="present"><arg name="time" type="uint"/></request>
+  </interface>
+</protocol>

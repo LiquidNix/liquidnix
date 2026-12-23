@@ -1,0 +1,9 @@
+#%PAM-1.0
+# Logging in at our login screen. As greetd's own, and the saved passwords are opened too
+auth       required     pam_securetty.so
+auth       requisite    pam_nologin.so
+auth       include      system-local-login
+auth       optional     pam_gnome_keyring.so
+account    include      system-local-login
+session    include      system-local-login
+session    optional     pam_gnome_keyring.so auto_start

@@ -1,0 +1,37 @@
+// The macOS menu bar: places and sizes from AppKit's code. Made for liquidnix-shell, whose `panels` program
+// opens the menus, Control Center, search and notifications.
+{
+    "layer": "top",
+    "position": "top",
+    "spacing": 0,
+    "exclusive": true,
+    "reload_style_on_change": true,
+    "modules-left": ["custom/logo", "custom/app", "custom/file", "custom/edit", "custom/view", "custom/window"],
+    "modules-right": ["tray", "battery", "network", "custom/search", "custom/control-center", "custom/clock"],
+    "custom/logo": { "format": " ", "tooltip": false, "on-click": "liquidnix-shell msg menu logo" },
+    "custom/app": { "exec": "liquidnix-shell app-names", "return-type": "json", "restart-interval": 5, "tooltip": false, "on-click": "liquidnix-shell msg menu app" },
+    "custom/file": { "format": "File", "tooltip": false, "on-click": "liquidnix-shell msg menu file" },
+    "custom/edit": { "format": "Edit", "tooltip": false, "on-click": "liquidnix-shell msg menu edit" },
+    "custom/view": { "format": "View", "tooltip": false, "on-click": "liquidnix-shell msg menu view" },
+    "custom/window": { "format": "Window", "tooltip": false, "on-click": "liquidnix-shell msg menu window" },
+    "tray": { "icon-size": 16, "spacing": 2, "orders": "TRAY_ORDER", "icons": "TRAY_HIDDEN" },
+    "battery": { "format": "{capacity}%", "tooltip": false },
+    "network": {
+        "interface": "wl*",
+        "format": " ",
+        "format-disconnected": " ",
+        "format-disabled": " ",
+        "tooltip-format-wifi": "{essid}",
+        "tooltip-format-disconnected": "Not connected",
+        "interval": 5,
+        "on-click": "liquidnix-shell msg control-center"
+    },
+    "custom/search": { "format": " ", "tooltip": false, "on-click": "liquidnix-shell msg spotlight" },
+    "custom/control-center": { "format": " ", "tooltip": false, "on-click": "liquidnix-shell msg control-center" },
+    // Waybar's own clock can't leave out the zero of 02:10
+    "custom/clock": {
+        "exec": "bash -c 'while printf \"%(%a %b %-e  %-I:%M %p)T\\n\" -1; do sleep 2; done'",
+        "tooltip": false,
+        "on-click": "liquidnix-shell msg notifications"
+    }
+}

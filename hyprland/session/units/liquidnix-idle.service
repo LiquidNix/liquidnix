@@ -1,0 +1,13 @@
+[Unit]
+Description=LiquidNix: screen off, lock and sleep
+PartOf=liquidnix-session.target
+# The times are in Settings: the shell writes the file for hypridle and becomes it
+After=liquidnix-session.target
+StartLimitIntervalSec=30
+StartLimitBurst=5
+
+[Service]
+ExecStart=/usr/bin/liquidnix-shell idle
+Restart=always
+RestartSec=300ms
+Slice=session.slice

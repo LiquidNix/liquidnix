@@ -1,0 +1,71 @@
+# What LiquidNix needs, all from Arch's own repositories. session, import and build are the package's dependencies too (PKGBUILD)
+[session]
+hyprland
+greetd                  # our login screen, with its text login
+xdg-desktop-portal-hyprland
+xdg-desktop-portal-gtk
+xdg-user-dirs
+xdg-utils
+hyprpolkitagent         # asks for the admin password
+gnome-keyring
+awww                    # draws the wallpaper
+hypridle
+hyprsunset
+hyprlock                # if our lock screen does not start
+cairo
+pango
+libxkbcommon
+librsvg
+inter-font              # the free font until Apple's is there
+noto-fonts
+noto-fonts-emoji
+adwaita-icon-theme
+gsettings-desktop-schemas
+dconf
+gtk3                    # Qt apps read the look through it
+sound-theme-freedesktop
+wl-clipboard
+wl-clip-persist
+cliphist
+grim
+playerctl
+brightnessctl
+libpulse
+libnotify
+jq
+udisks2
+upower
+accountsservice
+pacman-contrib          # checkupdates
+[import]                # makes our pictures out of Apple's files
+python
+python-pillow
+poppler
+ffmpeg
+[build]                 # also needed later: the plugin is built again when Hyprland changes
+gcc
+make
+pkgconf
+libdrm
+wayland-protocols
+[build-only]            # taken away again after the build, if it was not there before
+rust
+fakeroot
+debugedit
+[sound]                 # unless PulseAudio is there
+pipewire
+pipewire-pulse
+pipewire-alsa
+wireplumber
+[bluetooth]             # with a Bluetooth adapter
+bluez
+bluez-utils
+[apps]                  # only if nothing opens this yet: kind, app, others that do as well
+terminal                    kitty               ghostty alacritty foot wezterm konsole gnome-console ptyxis
+x-scheme-handler/https      firefox             chromium
+image/png                   loupe               gwenview eog imv
+application/pdf             papers              evince okular zathura
+video/mp4                   showtime            mpv vlc totem haruna
+application/zip             file-roller         ark
+text/plain                  gnome-text-editor   gedit kate
+monitor                     mission-center      gnome-system-monitor plasma-systemmonitor

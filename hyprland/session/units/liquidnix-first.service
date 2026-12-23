@@ -1,0 +1,13 @@
+[Unit]
+Description=LiquidNix: the questions of the first start
+PartOf=liquidnix-session.target
+After=liquidnix-session.target liquidnix-panels.service
+# The window makes this file when it is closed
+ConditionPathExists=!%S/liquidnix/first-start-done
+
+[Service]
+Environment=LIQUIDNIX_SESSION=1
+ExecStart=/usr/bin/liquidnix-settings --first-start
+# Fetching Apple's files goes on when the window is closed
+KillMode=process
+Slice=session.slice

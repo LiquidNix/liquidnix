@@ -1,0 +1,41 @@
+/* The macOS menu bar, with the places from AppKit's code. Behind the text the plugin draws what the window server does; it finds the bar by
+   the colour #f00 at 1/255, which nobody can see. liquidnix-symbols/ is written by install.sh from the Mac's own symbols. liquidnix-ink.css is written by
+   `liquidnix-shell panels`: black text on monitors whose wallpaper is light. */
+@import "liquidnix-ink.css";
+* {
+    border: none;
+    border-radius: 0;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    box-shadow: none;
+    text-shadow: none;
+    font-family: "SF Pro Text", "Inter", "Adwaita Sans", "Cantarell", sans-serif;
+    font-size: 13px;
+    font-weight: 400;
+    color: #ffffff;
+}
+window#waybar { background: rgba(255, 0, 0, 0.004); }
+.modules-left, .modules-right { min-height: 30px; }
+
+#custom-logo, #network, #custom-search, #custom-control-center {
+    background-repeat: no-repeat;
+    background-position: center;
+}
+/* The logo's letter is 14 wide and begins at 20; the words are 20 apart, and a click counts up to the middle of the gap. */
+#custom-logo { min-width: 14px; padding: 0 10px 0 20px; background-image: url("liquidnix-symbols/bar-logo.png"); background-position: 20px center; }
+#custom-app { padding: 0 10px; font-weight: 700; }
+#custom-file, #custom-edit, #custom-view, #custom-window { padding: 0 10px; }
+
+#tray { margin-right: 2px; margin-left: -6px; }
+#tray image { padding: 0 6px; background: rgba(0, 255, 0, 0.004); }
+#battery { padding: 0 8px; }
+#network { min-width: 38px; background-image: url("liquidnix-symbols/bar-wifi.png"); }
+#network.disconnected, #network.disabled { background-image: url("liquidnix-symbols/bar-wifi-off.png"); }
+#custom-search { min-width: 31px; background-image: url("liquidnix-symbols/bar-search.png"); }
+#custom-control-center { min-width: 42px; background-image: url("liquidnix-symbols/bar-control-center.png"); }
+#custom-clock { padding: 0 19px 0 10px; font-weight: 500; }
+
+menu, tooltip { background: #2b2b2b; border-radius: 12px; padding: 5px; }
+menuitem { border-radius: 8px; padding: 3px 10px; }
+menuitem:hover { background: #0a84ff; }

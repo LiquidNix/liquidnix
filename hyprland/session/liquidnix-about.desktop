@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=System Information
+Comment=About this computer
+Icon=hwinfo
+Exec=liquidnix-settings --about
+Categories=System;
+NoDisplay=true

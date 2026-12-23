@@ -1,0 +1,11 @@
+# greetd for our login screen (liquidnix-login.service). /etc/greetd is not read.
+[terminal]
+vt = 1
+
+[general]
+# In /usr/lib/pam.d. greetd can't read a comment behind a value
+service = "liquidnix-login"
+
+[default_session]
+command = "liquidnix-greeter"
+user = "greeter"

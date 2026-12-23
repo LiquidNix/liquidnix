@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for having a look. The code isn't here yet, so for now this is about ideas, docs and knowledge. We'll add how to build and test when there's something to build.
+Thanks for having a look. [AGENTS.md](AGENTS.md) says where the code is and how to try a change; it's meant for people, too.
 
 ## Never add Apple's files
 

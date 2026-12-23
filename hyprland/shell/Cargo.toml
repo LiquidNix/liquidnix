@@ -1,0 +1,58 @@
+[package]
+name = "liquidnix-shell"
+version = "0.1.0"
+edition = "2024"
+publish = false
+default-run = "liquidnix-shell"
+
+[[bin]]
+name = "liquidnix-shell"
+path = "src/main.rs"
+
+[[bin]]
+name = "liquidnix-lock"
+path = "src/lock/main.rs"
+
+[[bin]]
+name = "liquidnix-settings"
+path = "src/settings_app/main.rs"
+
+[[bin]]
+name = "liquidnix-ask"
+path = "src/ask/main.rs"
+
+[[bin]]
+name = "liquidnix-login"
+path = "src/login/main.rs"
+
+[[bin]]
+name = "liquidnix-finder"
+path = "src/finder/main.rs"
+
+[[bin]]
+name = "liquidnix-music"
+path = "src/music/main.rs"
+required-features = ["music"] # begun, but not for a release yet: cargo build --features music
+
+[features]
+music = []
+
+[dependencies]
+cairo-rs = { version = "0.22", features = ["png"] }
+calloop = "0.14"
+calloop-wayland-source = "0.4"
+serde_json = "1"
+smithay-client-toolkit = { version = "0.20", default-features = false }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+wayland-protocols-plasma = { version = "0.3", features = ["client"] }
+zbus = "5"
+enumflags2 = "0.7"
+rustix = { version = "1", features = ["fs", "event"] }
+
+[dev-dependencies]
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+
+[profile.release]
+debug = "line-tables-only"

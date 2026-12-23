@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Welcome
+Comment=The questions of the first start
+Icon=preferences-system
+Exec=liquidnix-settings --first-start
+Categories=System;
+NoDisplay=true

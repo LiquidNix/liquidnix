@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Finder
+Comment=Look at files and folders
+Icon=system-file-manager
+Exec=liquidnix-finder %U
+Categories=System;FileManager;
+Keywords=files;folders;
+StartupNotify=false

@@ -1,0 +1,13 @@
+[Unit]
+Description=LiquidNix: the Dock
+PartOf=liquidnix-session.target
+After=liquidnix-session.target
+StartLimitIntervalSec=30
+StartLimitBurst=5
+
+[Service]
+Environment=LIQUIDNIX_SESSION=1
+ExecStart=/usr/bin/liquidnix-shell dock --installed liquidnix-finder liquidnix-apps firefox kitty
+Restart=always
+RestartSec=300ms
+Slice=session.slice

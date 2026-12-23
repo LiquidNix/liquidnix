@@ -1,0 +1,44 @@
+#!/bin/sh
+# What greetd starts: a Hyprland with nothing but the login screen (greeter.lua). Whatever goes wrong with that, there is a text login in the end:
+# nobody may be locked out of their computer by a picture.
+#   liquidnix-greeter [CONFIG.lua]
+conf=${1:-/usr/share/liquidnix/login/greeter.lua}
+run=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/liquidnix-login.XXXXXX") || run=
+export LIQUIDNIX_LOGIN_RUN="$run"
+# greetd's user has no home folder that it can write to
+[ -w "${HOME:-/}" ] || { HOME=/var/lib/liquidnix/greeter; export HOME; }
+say() { echo "liquidnix-greeter: $*" >&2; }
+
+stop() {
+    kill "$1" 2> /dev/null
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do kill -0 "$1" 2> /dev/null || return; sleep .2; done
+    kill -9 "$1" 2> /dev/null
+}
+
+try=0
+while [ -n "$run" ] && [ $try -lt 3 ]; do
+    try=$((try + 1))
+    rm -f "$run/shown" "$run/done"
+    began=$(date +%s)
+    Hyprland -c "$conf" > "$run/log" 2>&1 &
+    hyprland=$!
+    trap 'stop $hyprland; exit 0' TERM INT HUP
+    # Twenty seconds to show something. A computer that starts for the first time is slow
+    waited=0
+    while [ ! -e "$run/shown" ] && kill -0 $hyprland 2> /dev/null && [ $waited -lt 100 ]; do sleep .2; waited=$((waited + 1)); done
+    if [ ! -e "$run/shown" ]; then
+        say "try $try: no login screen; the last lines of its log:"
+        tail -n 20 "$run/log" >&2
+        stop $hyprland
+    fi
+    wait $hyprland
+    [ -e "$run/done" ] && { rm -rf "${run:?}"; exit 0; }
+    # It was there and has gone. After a while that is a new story
+    [ $(($(date +%s) - began)) -gt 120 ] && try=0
+    sleep .5
+done
+
+say "using the text login"
+if command -v tuigreet > /dev/null; then exec tuigreet --time --remember --sessions /usr/share/wayland-sessions; fi
+# On its own a login shell is the safest thing to offer: from there everything can be mended
+exec agreety --cmd "/bin/bash --login"

@@ -1,0 +1,49 @@
+# Built by `liquidnix install` from a release (release, README.md). The release and its version lie next to this file.
+pkgname=liquidnix
+pkgver=$(< "${startdir:-.}/version")
+pkgrel=1
+pkgdesc='The macOS desktop on Hyprland'
+arch=(x86_64)
+url='https://github.com/LiquidNix'
+license=(GPL-3.0-only)
+source=(liquidnix.tar.gz)
+sha256sums=(SKIP)   # checked before this starts
+options=(!debug !lto)
+_list() { bsdtar -xOf "${startdir:-.}/liquidnix.tar.gz" liquidnix/installer/packages | sed -n "/^\[$1\]/,/^\[/{/^\[/d;s/ *#.*//;/^$/d;p}"; }
+depends=($(_list session) $(_list import) $(_list build))
+# What the setup adds for some computers. Named here, so that cleaning up packages that nobody needs doesn't take the network or the sound
+optdepends=('networkmanager: Wi-Fi in the menu bar' 'power-profiles-daemon: energy modes'
+    $(_list sound) $(_list bluetooth) nvidia-open nvidia-open-lts nvidia-open-dkms)
+makedepends=(rust)
+
+# Nothing is left in ~/.cargo
+export CARGO_HOME=${srcdir:-$startdir/src}/cargo
+
+prepare() {
+    cd liquidnix/hyprland/shell
+    cargo fetch --locked --target x86_64-unknown-linux-gnu
+}
+build() {
+    cd liquidnix/hyprland
+    # No more network from here on
+    ( cd shell && CARGO_TARGET_DIR=$PWD/target cargo build --frozen --release --bins ) &
+    make -C plugin -j4
+    make -C login
+    gcc -O3 -ffast-math -o icon ../tools/installer/icon.c $(pkg-config --cflags --libs librsvg-2.0) -lm
+    wait $!
+    mv icon shell/target/icon
+}
+package() {
+    cd liquidnix
+    DESTDIR=$pkgdir sh hyprland/session/install.sh
+    # What the plugin is built from, for the next Hyprland
+    local to=$pkgdir/usr/share/liquidnix/source
+    install -d "$to/hyprland" "$to/prototype"
+    cp -r hyprland/plugin "$to/hyprland/"
+    rm -rf "${to:?}/hyprland/plugin/build"
+    cp -r prototype/glass_gpu "$to/prototype/"
+    pacman -Q hyprland aquamarine hyprutils hyprlang hyprcursor hyprgraphics > "$pkgdir/usr/lib/liquidnix/built-for"
+    install -Dm755 installer/liquidnix "$pkgdir/usr/bin/liquidnix"
+    install -Dm644 installer/packages "$pkgdir/usr/share/liquidnix/installer/packages"
+    install -Dm644 version "$pkgdir/usr/share/liquidnix/version"
+}

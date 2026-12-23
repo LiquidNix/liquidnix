@@ -1,0 +1,12 @@
+[Unit]
+Description=LiquidNix: history of copied pictures
+PartOf=liquidnix-session.target
+After=liquidnix-session.target
+StartLimitIntervalSec=30
+StartLimitBurst=5
+
+[Service]
+ExecStart=/usr/bin/wl-paste --type image --watch cliphist store
+Restart=always
+RestartSec=300ms
+Slice=session.slice

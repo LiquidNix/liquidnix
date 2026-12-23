@@ -1,0 +1,7 @@
+#!/bin/sh
+# Succeeds while the computer runs on its battery. A desktop computer has no battery and never does.
+battery=1
+for s in "${POWER_SUPPLY:-/sys/class/power_supply}"/*; do
+    [ "$(cat "$s/type" 2>/dev/null)" = Battery ] && [ "$(cat "$s/scope" 2>/dev/null)" != Device ] && [ "$(cat "$s/status" 2>/dev/null)" = Discharging ] && battery=0 # a mouse's battery has the scope Device
+done
+exit $battery

@@ -1,0 +1,14 @@
+[Unit]
+Description=LiquidNix: the wallpaper
+PartOf=liquidnix-session.target
+After=liquidnix-session.target
+StartLimitIntervalSec=30
+StartLimitBurst=5
+
+[Service]
+Environment=LIQUIDNIX_SESSION=1
+ExecStartPost=-/usr/bin/liquidnix-shell wallpaper
+ExecStart=/usr/bin/awww-daemon
+Restart=always
+RestartSec=300ms
+Slice=session.slice

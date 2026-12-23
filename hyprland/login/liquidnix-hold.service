@@ -1,0 +1,19 @@
+[Unit]
+Description=LiquidNix: from the login to the desktop without black
+
+[Service]
+ExecStart=/usr/lib/liquidnix/liquidnix-hold
+ExecStopPost=/usr/lib/liquidnix/liquidnix-hold --console
+TimeoutStopSec=2
+# It has root's rights for the graphics card and the text console, and for nothing else
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_OVERRIDE
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native

@@ -1,0 +1,12 @@
+[Unit]
+Description=LiquidNix: copied things stay after the app is closed
+PartOf=liquidnix-session.target
+After=liquidnix-session.target
+StartLimitIntervalSec=30
+StartLimitBurst=5
+
+[Service]
+ExecStart=/usr/bin/wl-clip-persist --clipboard regular
+Restart=always
+RestartSec=300ms
+Slice=session.slice

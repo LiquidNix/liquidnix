@@ -1,0 +1,24 @@
+# Our login screen, with greetd but without its files in /etc: whoever has set those up finds them as they were
+[Unit]
+Description=LiquidNix: login screen
+After=systemd-user-sessions.service plymouth-quit-wait.service getty@tty1.service
+Conflicts=getty@tty1.service greetd.service
+# If greetd itself gives up, there is the text login of every Arch
+OnFailure=getty@tty1.service
+StartLimitBurst=5
+StartLimitIntervalSec=30
+
+[Service]
+ExecStartPre=/usr/bin/systemd-tmpfiles --create /usr/share/liquidnix/login/tmpfiles.conf
+ExecStart=/usr/bin/greetd --config /usr/share/liquidnix/login/greetd.toml
+IgnoreSIGPIPE=no
+SendSIGHUP=yes
+TimeoutStopSec=30s
+KeyringMode=shared
+Restart=always
+# Without this the text login of OnFailure is started and stopped with each try, until it gives up as well
+RestartMode=direct
+RestartSec=1
+
+[Install]
+Alias=display-manager.service

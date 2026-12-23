@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=LiquidNix Settings
+Comment=The look of the Dock, the menu bar and the windows
+Icon=preferences-system
+Exec=liquidnix-settings
+Categories=Settings;
+Keywords=dock;menu bar;appearance;macos;

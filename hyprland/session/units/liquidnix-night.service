@@ -1,0 +1,12 @@
+[Unit]
+Description=LiquidNix: Night Shift and dimming
+PartOf=liquidnix-session.target
+After=liquidnix-session.target
+StartLimitIntervalSec=30
+StartLimitBurst=5
+
+[Service]
+ExecStart=/usr/bin/hyprsunset --identity
+Restart=always
+RestartSec=300ms
+Slice=session.slice
