@@ -1,5 +1,5 @@
 #version 320 es
-// Liquid Glass as macOS 26.7.4 draws it: glass, shadow, tint and rim in one pass.
+// Liquid Glass as macOS 26.7.4 draws it: glass, shadow, tint and rim in one pass, and a second for the knob of a held control.
 // The formulas are those of its glassBackground filter, written for one pass. The numbers (§) name its parts, as in README.md. Uniforms: Inputs in
 // hyprland/plugin/Glass.hpp, by similar names.
 // Coordinates are screen px at 1x, y-up. Colours are gamma-encoded. Never sample or blend as sRGB.
@@ -44,6 +44,9 @@ uniform bool uClampHue;
 uniform float uRimOpacity, uCurvature;
 uniform vec4 uRim[2];                                      // key and fill: height, angle, spread, amount
 uniform mat3 uRimMatrix; uniform vec3 uRimBias;
+uniform vec4 uFringe;                                      // §10: amount, cosine and sine of its angle, where it starts. 0 without
+uniform vec2 uFringeAspect;                                // width / height of the glass, and the other way round
+uniform mat3 uFillMatrix; uniform vec3 uFillBias;          // the second rim's, when each has its own
 uniform int uTints;
 uniform uint uTintEl[MAX];                                 // the panel each tint belongs to, as a bit
 uniform mat3 uTintMatrix[MAX]; uniform vec4 uTintBias[MAX];  // rgb bias, tint alpha
@@ -61,6 +64,15 @@ vec3 blur(vec2 p, float r) {                               // §1
     float lod = clamp(log2(r < 2. ? r * .5 + 1. : r), 0., uPyramidTop);
     if (uMipSlope != 1.) lod = floor(lod) + sat((fract(lod) - .5) * uMipSlope + .5);
     return textureLod(uPyramid, (p - uPyramidRect.xy) / uPyramidRect.zw, lod).rgb;
+}
+// §10: what is there already, moved outwards and split into its colours. uScreen is then the picture of the glass, LINEAR
+vec3 fringe(vec2 p, vec2 n) {
+    vec2 m = vec2(n.x * uFringe.y - n.y * uFringe.z, n.x * uFringe.z + n.y * uFringe.y);
+    vec2 v = m.yx * uFringeAspect * uFringe.x, size = vec2(textureSize(uScreen, 0)); // x and y change places: so does the filter
+    vec3 o = vec3(0);
+    for (int i = 0; i < 3; i++) { float t = 1. - float(i) / 3.; o.rg += vec2(t, 1. - t) * textureLod(uScreen, clamp(p + t * v, uBox.xy + .5, uBox.zw - .5) / size, 0.).rg; }
+    for (int i = 0; i < 4; i++) { float t = float(i) / 3.; o.gb += vec2(1. - t, t) * textureLod(uScreen, clamp(p - t * v, uBox.xy + .5, uBox.zw - .5) / size, 0.).gb; }
+    return o * vec3(.5, 1. / 3., .5);
 }
 float blurRadius(float d) {                                // §3
     vec3 r = vec3(ramp(d, uBlurDistance.x, uBlurDistance.y), ramp(d, uBlurDistance.y, uBlurDistance.z), ramp(d, uBlurDistance.z, uBlurDistance.w));
@@ -108,6 +120,13 @@ float shape(vec2 p, uint only, float reach, out vec2 n) {
     }
     return d;
 }
+// §6: one light at the edge. Height, angle, spread, amount
+float rimLight(vec4 r, float rd, vec2 rn, float rw) {
+    float t = sat(rd / r.x), cs = cos(r.z);
+    float f = sat(rd / rw + .5) * mix(t < 1. ? 1. : 0., 1. - t, uCurvature) * sat((r.x - rd) / rw + .5)
+            * sat((dot(vec2(sin(r.y), cos(r.y)), rn) - cs) / max(1. - cs, 1e-6));
+    return f / max((1. - f) * (1. / r.w - 2.) + 1., 1e-6);
+}
 // §9: 1 - bezier(0.60938, 0.00663, 0.47124, 0.99115), over 10 px
 float tintFade(float d) {
     float x = d / 10., lo = 0., hi = 1.; if (x <= 0.) return 1.; if (x >= 1.) return 0.;
@@ -126,6 +145,13 @@ void main() {
     bool inside = p.x >= uBox.x && p.x < uBox.z && p.y > uBox.y && p.y <= uBox.w;
     float cov = inside && d != NONE ? sat(.5 - d / fw) : 0.;
     vec4 c = vec4(0);
+    if (uFringe.x != 0.) {                                 // §10, after the glass itself and before its rim
+        vec3 o = texelFetch(uScreen, ivec2(p), 0).rgb;
+        if (cov > 0.) o = mix(o, fringe(p, n), cov * ramp(d, uFringe.w, 0.));
+        if (rim && rd >= -5.)
+            for (int i = 0; i < 2; i++) { float e = sat(rimLight(uRim[i], rd, rn, rw)); o = mix(o, clamp((i == 0 ? uRimMatrix : uFillMatrix) * o + (i == 0 ? uRimBias : uFillBias), -.75, 1.), e); }
+        color = vec4(o, 1); return;
+    }
     if (cov > 0.) {                                        // §3
         float m = bevel(d, uInner); vec3 g = blur(p + m * n, blurRadius(d + m));
         if (uRefractionOpacity > 0.) { m = bevel(d, uOuter);
@@ -160,10 +186,7 @@ void main() {
     }
     if (uRimOpacity > 0. && rim && rd >= -5.) {                 // §6
         float e = 0.;
-        for (int i = 0; i < 2; i++) { vec4 r = uRim[i]; float t = sat(rd / r.x), cs = cos(r.z);
-            float f = sat(rd / rw + .5) * mix(t < 1. ? 1. : 0., 1. - t, uCurvature) * sat((r.x - rd) / rw + .5)
-                    * sat((dot(vec2(sin(r.y), cos(r.y)), rn) - cs) / max(1. - cs, 1e-6));
-            e += f / max((1. - f) * (1. / r.w - 2.) + 1., 1e-6); }
+        for (int i = 0; i < 2; i++) e += rimLight(uRim[i], rd, rn, rw);
         o = mix(o, clamp(uRimMatrix * o + uRimBias, -.75, 1.), sat(e * uRimOpacity));
     }
     color = vec4(o, 1) * (uCut ? cov : 1.);

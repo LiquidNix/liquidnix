@@ -360,6 +360,9 @@ impl App for Settings {
     fn records(&self) -> bool {
         self.view.recording.is_some()
     }
+    fn knob(&self) -> Option<(draw::Rect, f64)> {
+        self.view.glass()
+    }
     fn paint(&mut self, c: &cairo::Context, _: bool) -> Option<Duration> {
         let done = self.view.paint(c);
         let wanted = std::mem::take(&mut self.view.wanted);

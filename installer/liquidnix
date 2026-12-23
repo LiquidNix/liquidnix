@@ -496,7 +496,9 @@ doctor() {
         if [[ ${LIQUIDNIX_SESSION:-} == 1 ]]; then
             kept=$(DCONF_PROFILE=/usr/share/liquidnix/session/dconf gsettings get org.gnome.desktop.interface color-scheme 2> /dev/null || true)
             old=$(busctl --user call org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.portal.Settings ReadOne ss org.freedesktop.appearance color-scheme 2> /dev/null | awk '{ print $NF }' || true)
-            case $kept/$old in "'prefer-dark'/1" | "'prefer-light'/2") good "apps are told light or dark" ;; *) wrong "apps are told something else than light or dark as chosen (${kept:-nothing}, ${old:-nobody answers})" ;; esac
+            case $kept/$old in "'prefer-dark'/1" | "'prefer-light'/2") good "apps are told light or dark" ;;
+                *) if before_update; then note "note  this session still runs the version from before the update. The new one starts when you log out and in"; else wrong "apps are told something else than light or dark as chosen (${kept:-nothing}, ${old:-nobody answers})"; fi ;;
+            esac
         fi
     fi
     if [[ $on == liquidnix-login.service ]]; then
@@ -512,6 +514,8 @@ doctor() {
     [[ -n $on ]] && good "network: ${on//$'\n'/, }" || wrong "no network service is on"
     return $bad
 }
+# The shell that runs was replaced on the disk since: an older version told apps other things (0.1.0 said "default" for light)
+before_update() { local p; for p in $(pgrep -u "$EUID" -x liquidnix-shell || true); do [[ $(readlink "/proc/$p/exe" 2> /dev/null || true) != *' (deleted)' ]] || return 0; done; return 1; }
 hyprland_now() { pacman -Q hyprland aquamarine hyprutils hyprlang hyprcursor hyprgraphics 2> /dev/null; }
 # At the start of a session nobody shows notifications yet. Without one it goes on as well
 in_session() {
@@ -644,7 +648,7 @@ install_all() {
     elif [[ -n $sums ]]; then note "your setup: $(wc -l <<< "$sums") files compared, all as before"; fi
     # What went before is complete without it
     [[ $macos == no ]] || import "$macos" || own_file || say "${red}Apple's files are not there.$plain Everything else is. Try again later: liquidnix import"
-    doctor || die "something is not right, see above. All of it: $log"
+    doctor || die "LiquidNix is installed, but one of the checks above says wrong. All of it: $log"
     title "Done"; say "Restart the computer, and choose LiquidNix at login."
 }
 # import FILE|download: takes them out as this user, and root only puts the finished ones in their place. What was there before stays until then

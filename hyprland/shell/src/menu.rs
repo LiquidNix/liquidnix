@@ -62,6 +62,9 @@ impl Item {
     pub fn key(self, shortcut: &str) -> Self {
         Self { shortcut: shortcut.into(), ..self }
     }
+    pub fn is_heading(&self) -> bool {
+        self.heading
+    }
     pub fn is_line(&self) -> bool {
         self.separator
     }

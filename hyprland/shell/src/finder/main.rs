@@ -14,6 +14,8 @@ mod controls;
 #[path = "../draw.rs"]
 #[allow(dead_code)]
 mod draw;
+#[path = "../ease.rs"]
+mod ease;
 #[path = "../field.rs"]
 #[allow(dead_code)]
 mod field;
@@ -417,11 +419,11 @@ impl Window {
                 self.remember();
             }
             Command::PathBar => {
-                self.view.path_bar = !self.view.path_bar;
+                self.view.show_bars(!self.view.path_bar, self.view.status_bar);
                 self.remember();
             }
             Command::StatusBar => {
-                self.view.status_bar = !self.view.status_bar;
+                self.view.show_bars(self.view.path_bar, !self.view.status_bar);
                 self.remember();
             }
             Command::Close => wish.close = true,
@@ -573,7 +575,8 @@ fn remembered(v: &mut Finder) {
     let sort = match all["sort"].as_str() { Some("modified") => Sort::Modified, Some("size") => Sort::Size, Some("kind") => Sort::Kind, _ => Sort::Name };
     v.sort = (sort, all["up"].as_bool().unwrap_or(true));
     let on = |k: &str| all[k].as_bool().unwrap_or(false);
-    (v.hidden, v.path_bar, v.status_bar) = (on("hidden"), on("path_bar"), on("status_bar"));
+    v.hidden = on("hidden");
+    v.begin_bars(on("path_bar"), on("status_bar"));
 }
 
 /// The rows of a menu for the panels: what can be chosen gets the number of its command.

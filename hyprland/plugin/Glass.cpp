@@ -325,6 +325,40 @@ MacGlass::Inputs MacGlass::noticeInputs(float s, bool dark) {
     return v;
 }
 
+// LiftPortalView's glass while it is held (DesignLibrary), for AppKit's and SwiftUI's sliders and switches alike.
+MacGlass::Inputs MacGlass::knobInputs(float s) {
+    static constexpr float KNOB_KEY[15]  = {2.0173, -1.2875, -.1298, 0, -.6, -.2588, .7526, -.0879, 0, -.0822, -.1914, -.6436, 1.135, 0, .2};
+    static constexpr float KNOB_FILL[15] = {1.2874, -.7153, -.0721, 0, .75, -.2126, .7848, -.0722, 0, .75, -.2127, -.7151, 1.4278, 0, .75};
+    Inputs v;
+    v.step             = 1;
+    v.innerAmount      = -.5F * s;
+    v.innerHeight      = .18F * s;
+    v.blurRadius       = 2;
+    v.blurOpacity[0]   = 0;
+    v.blurOpacity[1]   = .25F;
+    v.blurOpacity[2]   = .6F;
+    v.blurOpacity[3]   = .8F;
+    v.blurDistance[0]  = -10;
+    v.blurDistance[1]  = 0;
+    v.faceBlack        = .1F;
+    v.shadowAmount     = .25F * s;
+    v.shadowOpacity    = .18F;
+    v.shadowRadius     = 8;
+    v.shadowOffsetY    = 7;
+    v.shadowFill       = {.3375F, .445147F, .5625F, 1};
+    v.sdrShadowOpacity = .08F;
+    v.outputMaximum    = 10.6804F;
+    v.curvature        = 1;
+    v.fringe           = s / 19;
+    v.fringeAngle      = -.2617994F;
+    v.fringeStart      = -.2F * s;
+    v.fillSpread       = 3.4906585F;
+    v.fillAmount       = .25F;
+    std::copy_n(KNOB_KEY, 15, v.rimMatrix);
+    std::copy_n(KNOB_FILL, 15, v.fillMatrix);
+    return v;
+}
+
 MacGlass::Inputs MacGlass::labelInputs(float s, bool dark) {
     Inputs v = regularInputs(s, dark, true); // its size class is minimum(medium)
     v.innerHeight = 5;
@@ -358,7 +392,8 @@ MacGlass::Panel MacGlass::scaled(Panel p, float s) {
         snap(e.x, e.w), snap(e.y, e.h);
     Inputs& in = p.inputs;
     for (float* v : {&in.marginWidth, &in.innerAmount, &in.innerHeight, &in.outerAmount, &in.outerHeight, &in.blurRadius, &in.outputMaximum, &in.shadowAmount, &in.shadowHeight,
-                     &in.shadowRadius, &in.shadowOffsetY, &in.shadowBlurRadius, &in.bleedAmount, &in.bleedHeight, &in.bleedBlurRadius})
+                     &in.shadowRadius, &in.shadowOffsetY, &in.shadowBlurRadius, &in.bleedAmount, &in.bleedHeight, &in.bleedBlurRadius,
+                     &in.fringe, &in.fringeStart})
         *v *= s;
     for (float& v : in.blurDistance)
         v *= s;
@@ -395,7 +430,7 @@ MacGlass::Renderer::~Renderer() {
     for (auto* p : {&m_capture, &m_downsample, &m_glass, &m_present, &m_shade, &m_subtract, &m_chosen, &m_field, &m_menu, &m_row})
         glDeleteProgram(p->id);
     for (auto& set : m_textures)
-        for (auto* t : {&set.screen, &set.base, &set.pyramid, &set.out})
+        for (auto* t : {&set.screen, &set.base, &set.pyramid, &set.out, &set.over})
             glDeleteTextures(1, &t->id);
     glDeleteTextures(1, &m_outline.id);
     glDeleteFramebuffers(1, &m_fbo);
@@ -836,7 +871,7 @@ std::optional<std::string> MacGlass::Renderer::draw(const Panel& panel, int W, i
     if (lw < 1 || lh < 1)
         return std::nullopt;
 
-    auto& [tw, th, tpw, tph, tlevels, m_screen, m_base, m_pyramid, m_out, used] = textures(lw, lh, bw, bh, n);
+    auto& [tw, th, tpw, tph, tlevels, m_screen, m_base, m_pyramid, m_out, m_over, used] = textures(lw, lh, bw, bh, n);
 
     // Copy what is behind the glass, turning it upright.
     glActiveTexture(GL_TEXTURE0);
@@ -974,7 +1009,8 @@ std::optional<std::string> MacGlass::Renderer::draw(const Panel& panel, int W, i
     f3("uHolding", in.holdingWhite, -2, -1); // pixels at every scale
     f1("uClamp", in.clamp);
     i1("uClampHue", 0);
-    f1("uRimOpacity", !shadow);
+    f1("uRimOpacity", !shadow && in.fringe == 0);
+    f4("uFringe", 0, 1, 0, 0);
     f1("uCurvature", in.curvature);
     f4("uRim[0]", u, -.7853982F, in.rimSpread, .5);
     f4("uRim[1]", u, 2.356194F, in.rimSpread, .5);
@@ -1001,6 +1037,26 @@ std::optional<std::string> MacGlass::Renderer::draw(const Panel& panel, int W, i
     ensure(m_out, lw, lh, 1, GL_RGBA8, GL_NEAREST);
     target(m_out, 0);
     Gl::triangle();
+
+    if (in.fringe != 0) { // reads the picture of the glass that has just been drawn
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, m_out.id);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        f4("uFringe", in.fringe, std::cos(in.fringeAngle), std::sin(in.fringeAngle), in.fringeStart);
+        f2("uFringeAspect", panel.w / panel.h, panel.h / panel.w);
+        f4("uRim[1]", u, 2.356194F, in.fillSpread, in.fillAmount);
+        for (int r = 0; r < 3; r++)
+            for (int c = 0; c < 3; c++)
+                matrix[c * 3 + r] = in.fillMatrix[r * 5 + c];
+        glUniformMatrix3fv(g.at("uFillMatrix"), 1, GL_FALSE, matrix);
+        f3("uFillBias", in.fillMatrix[3] + in.fillMatrix[4], in.fillMatrix[8] + in.fillMatrix[9], in.fillMatrix[13] + in.fillMatrix[14]);
+        glActiveTexture(GL_TEXTURE2);
+        ensure(m_over, lw, lh, 1, GL_RGBA8, GL_NEAREST);
+        target(m_over, 0);
+        Gl::triangle();
+        glBindTexture(GL_TEXTURE_2D, m_over.id);
+    }
 
     if (!panel.rows.empty()) {
         glActiveTexture(GL_TEXTURE0);

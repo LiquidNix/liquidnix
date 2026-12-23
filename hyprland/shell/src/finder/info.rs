@@ -1,6 +1,7 @@
 //! Get Info: one window for each item. Places and texts are those of the Finder's own window; the title bar above
 //! is the one every window gets from the plugin, so everything here is 32 higher than in that file.
 use crate::{
+    ease::Ease,
     apps::{self, Icons}, clock, controls, draw::{self, Look, rect}, files, folder::{self, Entry}, settings, symbols, view,
     window::{App, Event, Wish}, keys::Key,
 };
@@ -42,6 +43,8 @@ pub struct Info {
     icons: Option<Icons>,
     asked: bool,
     open: [bool; 4],
+    /// How far each is open: 0.15 s, as _setExpandedPriv: has it (0x10016ae64).
+    ways: [Ease; 4],
     look: Look,
     day24: bool,
     to: Sender<Message>,
@@ -69,7 +72,7 @@ impl Info {
             folder::watch(vec![dir.into()], over.clone(), move |_| first.swap(false, Relaxed) || say.send(Message::Again).is_ok());
         }
         let open = *OPEN.lock().unwrap();
-        Self { path, entry, meta, size: None, opens: String::new(), icons: None, asked: false, open, look, day24: settings::on("clock.24h"), to, over }
+        Self { path, entry, meta, size: None, opens: String::new(), icons: None, asked: false, open, ways: open.map(|o| Ease::new(o as u8 as f64)), look, day24: settings::on("clock.24h"), to, over }
     }
 
     fn general(&self) -> Vec<(&'static str, String)> {
@@ -116,7 +119,7 @@ impl Info {
     fn tops(&self) -> [f64; 5] {
         let mut tops = [FIRST; 5];
         for i in 0..4 {
-            tops[i + 1] = tops[i] + if self.open[i] { 27. + self.body(i) + 6. } else { CLOSED };
+            tops[i + 1] = tops[i] + CLOSED + (27. + self.body(i) + 6. - CLOSED) * self.ways[i].now();
         }
         tops
     }
@@ -242,15 +245,17 @@ impl App for Info {
             draw::line(c, 0., y + 1.5, WIDTH, look.separator());
             let _ = c.save();
             c.translate(13.5, y + 12.5);
-            if self.open[i] {
-                c.rotate(std::f64::consts::FRAC_PI_2);
-            }
+            let way = self.ways[i].now();
+            c.rotate(std::f64::consts::FRAC_PI_2 * way);
             symbols::menu(c, "chevron", 0., 0., look.secondary());
             let _ = c.restore();
             draw::text(c, title, 11., "", (22., y + 17.), None, look.label());
-            if !self.open[i] {
+            if way == 0. {
                 continue;
             }
+            let _ = c.save();
+            c.rectangle(0., y + CLOSED, WIDTH, tops[i + 1] - y - CLOSED);
+            c.clip();
             let mut y = y + 27.;
             match i {
                 0 => {
@@ -277,8 +282,9 @@ impl App for Info {
                     }
                 }
             }
+            let _ = c.restore();
         }
-        None
+        self.ways.iter().find_map(Ease::next)
     }
     fn event(&mut self, event: Event<Message>, wish: &mut Wish) {
         wish.redraw = true;
@@ -286,6 +292,7 @@ impl App for Info {
             Event::Press(at, _) => {
                 if let Some(i) = self.header(at) {
                     self.open[i] = !self.open[i];
+                    self.ways[i].go(self.open[i] as u8 as f64, 0.15);
                     *OPEN.lock().unwrap() = self.open;
                 }
             }

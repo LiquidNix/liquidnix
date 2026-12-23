@@ -1,25 +1,26 @@
 //! One ordinary window with a picture of our own in it: what the programs beside the panels share. The program gives an `App`; this gives it a window,
 //! the pointer, the keyboard with repeats, the clipboard, sharp pictures at every scale, and messages from its other threads.
-use crate::{draw::Look, hypr, keys::{Key, Keys}, settings};
+use crate::{draw::{Look, Rect}, hypr, keys::{Key, Keys}, settings};
 use calloop::{EventLoop, LoopHandle, RegistrationToken, channel, timer::{TimeoutAction, Timer}};
 use calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState},
+    compositor::{CompositorHandler, CompositorState, Region},
     data_device_manager::{DataDeviceManagerState, WritePipe, data_device::{DataDevice, DataDeviceHandler}, data_offer::{DataOfferHandler, DragOffer}, data_source::{DataSourceHandler, DragSource}},
-    delegate_compositor, delegate_data_device, delegate_output, delegate_pointer, delegate_registry, delegate_seat, delegate_shm, delegate_xdg_shell, delegate_xdg_window,
+    delegate_compositor, delegate_data_device, delegate_output, delegate_pointer, delegate_registry, delegate_seat, delegate_shm, delegate_subcompositor, delegate_xdg_shell, delegate_xdg_window,
     output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
     seat::{Capability, SeatHandler, SeatState, pointer::{PointerEvent, PointerEventKind, PointerHandler, cursor_shape::CursorShapeManager}},
     shell::{WaylandSurface, xdg::{XdgShell, XdgSurface, window::{Window, WindowConfigure, WindowDecorations, WindowHandler}}},
     shm::{Shm, ShmHandler, slot::SlotPool},
+    subcompositor::SubcompositorState,
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{error::Error, fs::File, io::{Read, Write}, os::{fd::OwnedFd, unix::fs::FileExt}, process::{Command, Stdio}, time::{Duration, Instant}};
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop,
     globals::registry_queue_init,
-    protocol::{wl_data_device::WlDataDevice, wl_data_device_manager::DndAction, wl_data_source::WlDataSource, wl_keyboard::{self, WlKeyboard}, wl_output::{self, WlOutput}, wl_pointer::WlPointer, wl_seat::WlSeat, wl_shm, wl_surface::WlSurface},
+    protocol::{wl_data_device::WlDataDevice, wl_data_device_manager::DndAction, wl_data_source::WlDataSource, wl_keyboard::{self, WlKeyboard}, wl_output::{self, WlOutput}, wl_pointer::WlPointer, wl_seat::WlSeat, wl_shm, wl_subsurface::WlSubsurface, wl_surface::WlSurface},
 };
 pub use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
 use wayland_protocols_plasma::appmenu::client::{org_kde_kwin_appmenu::OrgKdeKwinAppmenu, org_kde_kwin_appmenu_manager::OrgKdeKwinAppmenuManager};
@@ -145,6 +146,10 @@ pub trait App: 'static {
     }
     /// Draws everything; the time until it has to be drawn again without an event.
     fn paint(&mut self, c: &cairo::Context, active: bool) -> Option<Duration>;
+    /// After `paint`: the knob that is held, in window coordinates, and how much of its glass there is. The plugin draws it.
+    fn knob(&self) -> Option<(Rect, f64)> {
+        None
+    }
     fn event(&mut self, event: Event<Self::Message>, wish: &mut Wish);
 }
 
@@ -172,6 +177,9 @@ struct Host<A: App> {
     events: LoopHandle<'static, Host<A>>,
     window: Window,
     viewport: Option<WpViewport>,
+    /// What markers of glass need, and the one for a held knob. See Marker in overlay.rs.
+    parts: Option<(SubcompositorState, WpViewporter)>,
+    knob: Option<(WlSubsurface, WlSurface, WpViewport)>,
     scale: f64,
     size: (f64, f64),
     look: Look,
@@ -224,6 +232,7 @@ pub fn run<A: App>(id: &str, title: &str, make: impl FnOnce(Look, channel::Sende
     if let Ok(m) = globals.bind::<WpFractionalScaleManagerV1, _, _>(&q, 1..=1, ()) {
         m.get_fractional_scale(&surface, &q, ());
     }
+    let parts = SubcompositorState::bind(compositor.wl_compositor().clone(), &globals, &q).ok().zip(globals.bind::<WpViewporter, _, _>(&q, 1..=1, ()).ok());
     let window = shell.create_window(surface, WindowDecorations::RequestClient, &q);
     window.set_app_id(id);
     window.set_title(title);
@@ -245,6 +254,8 @@ pub fn run<A: App>(id: &str, title: &str, make: impl FnOnce(Look, channel::Sende
         events: event_loop.handle(),
         window,
         viewport,
+        parts,
+        knob: None,
         scale: monitor.look.scale.max(1.),
         size,
         look: monitor.look,
@@ -443,8 +454,45 @@ impl<A: App> Host<A> {
         }
     }
 
+    /// Tells the plugin where the held knob is, together with the window's next picture.
+    fn mark(&mut self) -> Result<(), Box<dyn Error>> {
+        let Some((r, alpha)) = self.app.knob().filter(|_| !self.look.plain) else {
+            if let Some((_, surface, _)) = &self.knob {
+                surface.attach(None, 0, 0);
+                surface.commit();
+            }
+            return Ok(());
+        };
+        let Some((sub, viewporter)) = &self.parts else { return Ok(()) };
+        if self.knob.is_none() {
+            let (subsurface, surface) = sub.create_subsurface(self.window.wl_surface().clone(), &self.queue);
+            subsurface.place_below(self.window.wl_surface());
+            surface.set_input_region(Some(Region::new(&self.compositor)?.wl_region()));
+            let view = viewporter.get_viewport(&surface, &self.queue, ());
+            self.knob = Some((subsurface, surface, view));
+        }
+        let Some((subsurface, surface, view)) = &self.knob else { return Ok(()) };
+        let (r, w) = crate::draw::on_pixels(r, self.scale);
+        let h = 1 + crate::draw::KNOB;
+        let (buffer, pixels) = self.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)?;
+        pixels.fill(0);
+        buffer.attach_to(surface)?;
+        view.set_source(0., 0., alpha.clamp(1. / 256., 1.), 1.);
+        view.set_destination(r.w.floor().max(1.) as i32, r.h.floor().max(1.) as i32);
+        subsurface.set_position(r.x.floor() as i32, r.y.floor() as i32);
+        surface.damage_buffer(0, 0, w, h);
+        surface.commit();
+        Ok(())
+    }
+
     fn paint(&mut self) -> Result<(), Box<dyn Error>> {
         let scale = if self.viewport.is_some() { self.scale } else { self.scale.ceil() };
+        // It can also change by itself, while something opens
+        let size = self.app.size();
+        if size != self.size {
+            self.size = size;
+            limit(&self.window, &self.app, size);
+        }
         let mut image = crate::draw::canvas(self.size.0, self.size.1, scale)?;
         let next = self.app.paint(&cairo::Context::new(&image)?, self.active);
         let (w, h) = (image.width(), image.height());
@@ -456,6 +504,8 @@ impl<A: App> Host<A> {
             Some(v) => v.set_destination(self.size.0 as i32, self.size.1 as i32),
             None => surface.set_buffer_scale(scale as i32),
         }
+        self.mark()?;
+        let surface = self.window.wl_surface();
         self.window.set_window_geometry(0, 0, self.size.0 as u32, self.size.1 as u32);
         surface.damage_buffer(0, 0, w, h);
         surface.frame(&self.queue, surface.clone());
@@ -753,5 +803,6 @@ delegate_pointer!(@<A: App> Host<A>);
 delegate_registry!(@<A: App> Host<A>);
 delegate_seat!(@<A: App> Host<A>);
 delegate_shm!(@<A: App> Host<A>);
+delegate_subcompositor!(@<A: App> Host<A>);
 delegate_xdg_shell!(@<A: App> Host<A>);
 delegate_xdg_window!(@<A: App> Host<A>);

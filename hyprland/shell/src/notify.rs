@@ -220,12 +220,25 @@ struct Motion {
     hover: Spring,
     /// A banner whose time is over slides away; one that somebody closes fades.
     fades: bool,
+    /// It was dragged and let go, and is on its way back.
+    back: bool,
+}
+
+/// The mouse is down on a card.
+struct Grab {
+    id: u32,
+    from: (f64, f64),
+    /// A DragGesture begins 5 away; until then it can still be a click.
+    follows: bool,
+    /// The last two places and the time between them give the speed (0x1001895e7).
+    last: (Instant, f64),
+    speed: f64,
 }
 
 impl Motion {
     fn new(p: &Place, away: f64, shown: f64) -> Self {
         let front = if p.depth == 0 { 1. } else { 0. };
-        Self { place: p.clone(), y: Spring::new(p.y), w: Spring::new(p.w), away: Spring::new(away), shown: Spring::new(shown), front: Spring::new(front), hover: Spring::new(0.), fades: true }
+        Self { place: p.clone(), y: Spring::new(p.y), w: Spring::new(p.w), away: Spring::new(away), shown: Spring::new(shown), front: Spring::new(front), hover: Spring::new(0.), fades: true, back: false }
     }
     fn all(&mut self) -> [&mut Spring; 6] {
         [&mut self.y, &mut self.w, &mut self.away, &mut self.shown, &mut self.front, &mut self.hover]
@@ -252,12 +265,13 @@ pub struct Notes {
     scroll: f64,
     /// How far Notification Center is open.
     open: Spring,
+    grab: Option<Grab>,
     drawn: Option<Instant>,
 }
 
 impl Default for Notes {
     fn default() -> Self {
-        Self { list: vec![], ghosts: vec![], motions: HashMap::new(), open_groups: HashSet::new(), hover: None, confirm: None, scroll: 0., open: Spring::new(0.), drawn: None }
+        Self { list: vec![], ghosts: vec![], motions: HashMap::new(), open_groups: HashSet::new(), hover: None, confirm: None, scroll: 0., open: Spring::new(0.), grab: None, drawn: None }
     }
 }
 
@@ -342,7 +356,7 @@ impl Notes {
         self.list.iter_mut().for_each(|b| (b.banner, b.waiting) = (false, false));
         self.motions.clear();
         self.ghosts.clear();
-        (self.hover, self.drawn) = (None, None);
+        (self.hover, self.grab, self.drawn) = (None, None, None);
     }
 
     /// Out of the list, but on the screen until it is gone.
@@ -519,6 +533,49 @@ impl Notes {
         changes
     }
 
+    /// The button goes down. True if it is on a card, which it can drag; what a click does there then waits until it is let go.
+    pub fn grab(&mut self, size: (f64, f64), top: f64, all: bool, at: (f64, f64)) -> bool {
+        if let Some((Place { key: Key::Card(id), .. }, Part::Body)) = self.part(size, top, all, at).filter(|(p, _)| p.count == 1 && p.depth == 0) {
+            self.grab = Some(Grab { id, from: at, follows: false, last: (Instant::now(), 0.), speed: 0. });
+        }
+        self.grab.is_some()
+    }
+    /// The pointer moves with the button down. None if it isn't dragging.
+    pub fn drag(&mut self, at: (f64, f64)) -> Option<bool> {
+        let g = self.grab.as_mut()?;
+        let x = at.0 - g.from.0;
+        g.follows |= x.hypot(at.1 - g.from.1) >= 5.;
+        let now = Instant::now();
+        let time = (now - g.last.0).as_secs_f64();
+        if time > 0. {
+            (g.speed, g.last) = ((x - g.last.1) / time, (now, x));
+        }
+        if let Some(m) = self.motions.get_mut(&Key::Card(g.id)).filter(|_| g.follows) {
+            m.away = Spring::new(x.max(-16.) / AWAY); // 0x1001896b3
+        }
+        Some(g.follows)
+    }
+    /// The button goes up: a click, or the card goes on to the right with the pointer's speed, or back if that was to the left (0x10018996c).
+    pub fn let_go(&mut self, size: (f64, f64), top: f64, all: bool, at: (f64, f64)) -> Option<Click> {
+        let g = self.grab.take()?;
+        if !g.follows {
+            return self.click(size, top, all, at);
+        }
+        let speed = if g.last.0.elapsed().as_secs_f64() > 0.1 { 0. } else { g.speed };
+        let m = self.motions.get_mut(&Key::Card(g.id))?;
+        if speed < 0. {
+            m.away.physical(0., 1., 100., 100.);
+            m.away.push(speed / 100.);
+            m.back = true;
+            return Some(Click::Redraw);
+        }
+        // The list's own spring, begun with that speed (0x100146026)
+        list_spring(&mut m.away, 1.);
+        m.away.push((speed / 100.).max(8.));
+        m.fades = false;
+        Some(Click::Drop(vec![g.id]))
+    }
+
     pub fn click(&mut self, size: (f64, f64), top: f64, all: bool, at: (f64, f64)) -> Option<Click> {
         let (p, part) = self.part(size, top, all, at)?;
         let group = |id: u32| self.list.iter().find(|b| b.note.id == id).map(|b| (b.seen, b.note.app.clone()));
@@ -561,7 +618,12 @@ impl Notes {
             let m = self.motions.entry(p.key.clone()).or_insert_with(|| if arrives { Motion::new(p, 1., 1.) } else { Motion::new(p, 0., if still { 1. } else { 0. }) });
             list_spring(&mut m.y, p.y);
             list_spring(&mut m.w, p.w);
-            list_spring(&mut m.away, 0.);
+            m.back &= !m.away.settled();
+            if self.grab.as_ref().is_some_and(|g| g.follows && p.key == Key::Card(g.id)) {
+                m.away = Spring::new(m.away.x); // where the pointer is
+            } else if !m.back {
+                list_spring(&mut m.away, 0.);
+            }
             list_spring(&mut m.shown, 1.);
             list_spring(&mut m.front, if p.depth == 0 { 1. } else { 0. });
             m.hover.response(if self.hover.as_ref() == Some(&p.key) { 1. } else { 0. }, 0.5, 1.); // Animation.default
@@ -873,6 +935,30 @@ mod tests {
         n.list.iter_mut().find(|b| b.note.id == 2).expect("2").until = Instant::now();
         assert_eq!(n.expire(), [2]);
         assert_eq!((shown(&n), n.list.len()), (vec![3], 2));
+    }
+
+    #[test]
+    fn a_card_is_dragged_away_or_comes_back() {
+        let (size, top) = ((1920., 1080.), 30.);
+        let mut n = Notes::default();
+        n.add(note(1, "a", false, 0), false);
+        let p = n.places(top, true)[0].clone();
+        n.motions.insert(p.key.clone(), Motion::new(&p, 0., 1.));
+        let at = (size.0 - 100., p.y + 20.);
+        assert!(n.grab(size, top, true, at));
+        assert_eq!(n.drag((at.0 + 3., at.1)), Some(false), "still a click");
+        n.drag((at.0 - 60., at.1));
+        assert_eq!(n.motions[&p.key].away.x, -16. / AWAY);
+        assert!(matches!(n.let_go(size, top, true, at), Some(Click::Redraw)) && n.motions[&p.key].back, "to the left: back");
+        assert!(n.grab(size, top, true, at));
+        n.drag((at.0 + 50., at.1));
+        std::thread::sleep(Duration::from_millis(2));
+        n.drag((at.0 + 94., at.1));
+        assert!(matches!(n.let_go(size, top, true, at), Some(Click::Drop(ids)) if ids == [1]));
+        let m = n.motions.get_mut(&p.key).unwrap();
+        let before = m.away.x;
+        m.away.step(0.03);
+        assert!(before == 0.25 && m.away.x > 0.4, "{}", m.away.x);
     }
 
     #[test]

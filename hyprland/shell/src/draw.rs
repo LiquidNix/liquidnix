@@ -57,6 +57,18 @@ pub fn canvas(w: f64, h: f64, scale: f64) -> Result<cairo::ImageSurface, cairo::
     Ok(image)
 }
 
+/// What the plugin knows a held knob by: Recipe::Knob of overlay.rs.
+#[allow(dead_code)] // not every program that has this file has a window
+pub const KNOB: i32 = 17;
+/// A held knob, put on whole pixels as SwiftUI does it: both edges go down. And the size of its marker's buffer, which says what is missing from
+/// whole points to its edges, in quarters (addKnobs in plugin/main.cpp).
+pub fn on_pixels(r: Rect, scale: f64) -> (Rect, i32) {
+    let down = |v: f64| ((v * scale + 1e-6).floor() / scale * 4.).round() / 4.;
+    let r = rect(down(r.x), down(r.y), down(r.x + r.w) - down(r.x), down(r.y + r.h) - down(r.y));
+    let more = |v: f64| ((v - v.floor()) * 4.).round() as i32;
+    (r, 1 + (more(r.x) | more(r.y) << 2 | more(r.w) << 4 | more(r.h) << 6))
+}
+
 /// Puts a place on a whole pixel.
 pub fn snap(c: &Context, at: f64) -> f64 {
     let scale = dense(c);
@@ -461,6 +473,17 @@ pub fn soften(image: &mut cairo::ImageSurface, sigma: f64) -> Result<(), cairo::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_knobs() {
+        // As recorded on macOS at one pixel a point: a knob of 32.0266 × 20.0162 at 19.9867, 1.9926 was drawn as 33 × 21 at 19, 1
+        let (r, code) = on_pixels(rect(19.9867, 1.9926, 32.0266, 20.0162), 1.);
+        assert_eq!((r.x, r.y, r.w, r.h, code), (19., 1., 33., 21., 1));
+        let (r, code) = on_pixels(rect(89.4151, 1.4151, 21.4622, 17.1698), 1.);
+        assert_eq!((r.x, r.y, r.w, r.h, code), (89., 1., 21., 17., 1));
+        let (r, code) = on_pixels(rect(10.6, 5., 20.2, 16.), 2.);
+        assert_eq!((r.x, r.y, r.w, r.h, code), (10.5, 5., 20., 16., 3));
+    }
 
     /// The largest difference to the exact Gaussian, of 255, for a square of 40 in 200.
     fn error(sigma: f64) -> f64 {

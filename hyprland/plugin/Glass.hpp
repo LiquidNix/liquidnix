@@ -33,6 +33,10 @@ namespace MacGlass {
         float  holdingWhite = .97, clamp = 1;
         float  rimMatrix[15] = {1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0};
         float  curvature = .7, rimSpread = 1.570796;
+        // glassForeground, only in the knob of a held control: the colours part at its edge. The two lights at the edge then have a matrix each.
+        float  fringe = 0, fringeAngle = 0, fringeStart = 0;
+        float  fillSpread = 1.570796, fillAmount = .5;
+        float  fillMatrix[15] = {1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0};
     };
 
     // The Dock's own recipe, as the Dock sets it up. `height` is the bar's height in points.
@@ -46,6 +50,8 @@ namespace MacGlass {
     // The Dock's label (DesignLibrary's cartouchePopover): regular glass with a thinner edge.
     Inputs labelInputs(float shortSide, bool dark);
     Inputs noticeInputs(float shortSide, bool dark);
+    // The knob of a slider or switch while the mouse holds it. The same in both appearances.
+    Inputs knobInputs(float shortSide);
 
     // A menu: regular glass in a window that cuts off the glass's own shadow and has one of the window server. With an arrow, the glass is one shape
     // of any outline, which has a thinner edge, as a label has. The short side is then that of the whole shape.
@@ -125,7 +131,7 @@ namespace MacGlass {
         // The textures of one size of panel. Panels of different sizes in the same frame each keep their own.
         struct Textures {
             int      w = 0, h = 0, pw = 0, ph = 0, levels = 0;
-            Texture  screen, base, pyramid, out;
+            Texture  screen, base, pyramid, out, over;
             uint64_t used = 0;
         };
 

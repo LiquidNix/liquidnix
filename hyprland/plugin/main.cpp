@@ -2,6 +2,7 @@
 #include <span>
 #include <hyprland/src/plugins/PluginAPI.hpp>
 #include "FirstPicture.hpp"
+#include "KeepTop.hpp"
 #include "AppMenus.hpp"
 #include "BarPills.hpp"
 #include "DesktopTint.hpp"
@@ -48,7 +49,7 @@ static std::vector<CHyprSignalListener>    g_listeners;
 // Menu: regular glass in a window of its own, with a window's shadow. Bezel: the Dock's glass with a radius of its own (app switcher). Chosen: the selection in it.
 // Title: no glass, the pill behind an open title of the menu bar.
 // Row: the chosen row of the menu before it. RowOpen: the same while the pointer is in its submenu. Notice: a notification. Melt: the fields before it are one glass, and melt into each other from its radius on.
-enum eRecipe { RECIPE_DOCK, RECIPE_REGULAR, RECIPE_CONTROL_CENTER, RECIPE_SHADE, RECIPE_ARROW, RECIPE_TILE, RECIPE_LABEL, RECIPE_SUBTRACT, RECIPE_MENU, RECIPE_FIELD, RECIPE_BEZEL, RECIPE_CHOSEN, RECIPE_NOTICE, RECIPE_MELT, RECIPE_ROW, RECIPE_ROW_OPEN, RECIPE_TITLE, RECIPE_COUNT };
+enum eRecipe { RECIPE_DOCK, RECIPE_REGULAR, RECIPE_CONTROL_CENTER, RECIPE_SHADE, RECIPE_ARROW, RECIPE_TILE, RECIPE_LABEL, RECIPE_SUBTRACT, RECIPE_MENU, RECIPE_FIELD, RECIPE_BEZEL, RECIPE_CHOSEN, RECIPE_NOTICE, RECIPE_MELT, RECIPE_ROW, RECIPE_ROW_OPEN, RECIPE_TITLE, RECIPE_KNOB, RECIPE_COUNT };
 
 class CMacGlassElement : public IPassElement {
   public:
@@ -140,7 +141,7 @@ static void findLayerGlass(Panels& all, const PHLMONITOR& monitor, const PHLLS& 
             const auto size = surface->m_current.size;
             const auto marker = surface->m_current.bufferSize;
             const int  recipe = marker.y - 1;
-            if (surface == root || !surface->m_mapped || size.x < 1 || size.y < 1 || recipe < 0 || recipe >= RECIPE_COUNT)
+            if (surface == root || !surface->m_mapped || size.x < 1 || size.y < 1 || recipe < 0 || recipe >= RECIPE_COUNT || recipe == RECIPE_KNOB)
                 return;
             if (recipe == RECIPE_TILE)
                 return Animations::tile(monitor, marker.x - 1, CBox{origin + offset, size}, side);
@@ -194,6 +195,43 @@ static void findLayerGlass(Panels& all, const PHLMONITOR& monitor, const PHLLS& 
         },
         nullptr);
     all.insert(all.end(), panels.begin(), panels.end());
+}
+
+// The knob of a slider or switch while it is held: the only glass above its client's picture, because the Mac's takes in the control below it. Its
+// marker has whole points, and what is missing to its edges in quarters: 2 bits each for x, y, width and height, from the lowest.
+static void addKnobs(Render::CRenderContext& ctx, const SP<CWLSurfaceResource>& root, const Vector2D& origin, float alpha) {
+    root->breadthfirst(
+        [&](SP<CWLSurfaceResource> surface, const Vector2D& offset, void*) {
+            const auto size = surface->m_current.size;
+            const auto marker = surface->m_current.bufferSize;
+            if (surface == root || !surface->m_mapped || size.x < 1 || size.y < 1 || (int)marker.y - 1 != RECIPE_KNOB)
+                return;
+            const int       more = marker.x - 1;
+            const auto      part = [more](int i) { return (float)(more >> 2 * i & 3) / 4; };
+            MacGlass::Panel p;
+            p.x = origin.x + offset.x + part(0), p.y = origin.y + offset.y + part(1), p.w = size.x + part(2), p.h = size.y + part(3);
+            p.radius = std::min(p.w, p.h) / 2;
+            p.alpha  = alpha * (surface->m_current.viewport.hasSource ? surface->m_current.viewport.source.w : 1); // Marker::fade
+            p.inputs = MacGlass::knobInputs(std::min(p.w, p.h));
+            Render::IHyprRenderer::addPassElement(ctx, makeUnique<CMacGlassElement>(p, RECIPE_KNOB));
+        },
+        nullptr);
+}
+
+static void addLayerKnobs(Render::CRenderContext& ctx, const PHLMONITOR& monitor) {
+    for (const int level : {2 /* top */, 3 /* overlay */})
+        for (const auto& ref : monitor->m_layerSurfaceLayers[level]) {
+            const auto layer = ref.lock();
+            const auto root  = layer && layer->m_namespace.starts_with("liquidnix-") && layer->m_layerSurface ? layer->m_layerSurface->m_surface.lock() : nullptr;
+            if (root && layer->mapped() && layer->alphaNonZero() && !layer->isHiddenByFullscreen(monitor))
+                addKnobs(ctx, root, layer->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT) - monitor->m_position, layer->alpha()[Desktop::View::LS_ALPHA_FADE]->value());
+        }
+}
+
+static void addWindowKnobs(Render::CRenderContext& ctx, const PHLMONITOR& monitor, const PHLWINDOW& window) {
+    const auto root = window && window->metadata().appID().starts_with("liquidnix-") && window->wlSurface() ? window->wlSurface()->resource() : nullptr;
+    if (root)
+        addKnobs(ctx, root, window->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT) - monitor->m_position, 1);
 }
 
 // Waybar can't make subsurfaces: its glass is found in its picture (BarPills.hpp).
@@ -251,6 +289,10 @@ static void onStage(const Event::SRenderStageEvent& e) {
         Animations::next(e.monitor), MissionControl::next(e.monitor), BarReveal::next(e.monitor);
     if (e.stage == RENDER_PRE_WINDOW && e.context && e.monitor)
         MissionControl::ring(e.context->get(), e.monitor, e.context->get().m_data.currentWindow.lock());
+    if (e.stage == RENDER_POST_WINDOW && e.context && e.monitor && plain(e.monitor))
+        addWindowKnobs(e.context->get(), e.monitor, e.context->get().m_data.currentWindow.lock());
+    if (e.stage == RENDER_LAST_MOMENT && e.context && e.monitor && plain(e.monitor))
+        addLayerKnobs(e.context->get(), e.monitor);
     if (e.stage == RENDER_POST_WALLPAPER && e.context && e.monitor)
         FirstPicture::draw(e.context->get(), e.monitor);
     if (e.stage == RENDER_POST_WALLPAPER && e.context && e.monitor && plain(e.monitor))
@@ -349,6 +391,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     BarReveal::init(g_handle);
     TrayClicks::init();
     MetaKeys::init(g_handle);
+    KeepTop::init(g_handle);
 
     g_glass   = std::make_unique<MacGlass::Renderer>();
     if (const auto gl = g_pHyprRenderer->glBackend()) {
@@ -390,6 +433,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 APICALL EXPORT void PLUGIN_EXIT() {
     g_listeners.clear();
     FirstPicture::release(g_handle);
+    KeepTop::release(g_handle);
     MissionControl::release();
     Spaces::release(g_handle);
     Minimize::release(g_handle);

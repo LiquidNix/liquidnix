@@ -1,7 +1,7 @@
 //! The Finder's window: what is in it, what is where, and how it is drawn. It does nothing to files; what people want comes out as `Effect`.
 //! Every number is from the Finder itself.
 use super::folder::{self, Entry, Sort};
-use crate::{apps::Icons, controls::{self, glass}, draw::{self, Look, Rect, Rgba, rect}, field::Field, keys::Key, symbols, window::{Pressed, Wish}};
+use crate::{apps::Icons, controls::{self, glass}, draw::{self, Look, Rect, Rgba, rect}, ease::Ease, field::Field, keys::Key, symbols, window::{Pressed, Wish}};
 use cairo::Context;
 use std::{collections::BTreeSet, ffi::OsString, path::{Path, PathBuf}, time::{Duration, Instant}};
 
@@ -117,6 +117,31 @@ pub struct Pane {
     pub scroll: f64,
     /// Names to choose once they are there.
     pub wanted: Vec<OsString>,
+    change: Option<Change>,
+}
+
+/// A row that has just come or gone, while it slides and those below it move. Finder does this only for a single one:
+/// TListViewController and TColumnViewController dataSourceChanged: (0x10054e40a, 0x10052f04e), 0.25 s, NSTableViewAnimationSlideDown.
+struct Change {
+    at: usize,
+    /// What was there, if it has gone.
+    gone: Option<Entry>,
+    way: Ease,
+}
+impl Change {
+    fn between(old: &[Entry], new: &[Entry]) -> Option<Self> {
+        let (longer, shorter, gone) = if old.len() > new.len() { (old, new, true) } else { (new, old, false) };
+        if longer.len() != shorter.len() + 1 {
+            return None;
+        }
+        let at = shorter.iter().zip(longer).take_while(|(a, b)| a.name == b.name).count();
+        shorter[at..].iter().zip(&longer[at + 1..]).all(|(a, b)| a.name == b.name)
+            .then(|| Self { at, gone: gone.then(|| longer[at].clone()), way: Ease::begin(0.25, crate::ease::OUT) })
+    }
+    /// How far from its place this row still is.
+    fn off(&self, i: usize, height: f64) -> f64 {
+        if i < self.at { 0. } else if self.gone.is_some() { height * (1. - self.way.now()) } else { height * (self.way.now() - 1.) }
+    }
 }
 
 impl Pane {
@@ -205,6 +230,10 @@ pub struct Finder {
     pub hidden: bool,
     pub path_bar: bool,
     pub status_bar: bool,
+    /// How much of the two bars there is, the path first.
+    bars: [Ease; 2],
+    /// The files as they were before the view was switched, on their way out.
+    before: Option<(cairo::ImageSurface, Ease)>,
     pub day24: bool,
     pub panes: Vec<Pane>,
     /// The pane that has the keys.
@@ -252,7 +281,7 @@ const SHOWN: Duration = Duration::from_millis(500);
 impl Finder {
     pub fn new(look: Look, path: &Path) -> Self {
         Self {
-            look, active: true, size: (920., 436.), style: Style::Icons, sort: (Sort::Name, true), hidden: false, path_bar: false, status_bar: false, day24: false,
+            look, active: true, size: (920., 436.), style: Style::Icons, sort: (Sort::Name, true), hidden: false, path_bar: false, status_bar: false, bars: [Ease::new(0.); 2], before: None, day24: false,
             panes: vec![Pane::new(path)], focus: 0, across: 0., past: vec![], future: vec![], sides: vec![], free: String::new(), work: None, icons: None, wanted: vec![], asked: Default::default(),
             widths: COLUMNS.map(|c| c.2), question: None, editing: None, editing_soon: None, hover: None, pressed: None, grip: None, carried: vec![], target: None, at: (-1., -1.), held: 0, band: None, pulling: None,
             knob: None, typed: (String::new(), None), scrolled: None,
@@ -320,6 +349,14 @@ impl Finder {
         if style == self.style {
             return vec![];
         }
+        // TBrowserViewSwitchAnimator: a picture of the view that was there fades away over the new one, in the 500 ms of default 0x13e (0x10008a51c)
+        self.before = (|| {
+            let picture = draw::canvas(self.size.0, self.size.1, self.look.scale.ceil()).ok()?;
+            self.paint_files(&Context::new(&picture).ok()?);
+            let mut there = Ease::new(1.);
+            there.go(0., 0.5);
+            Some((picture, there))
+        })();
         self.style = style;
         let mut now = self.visit();
         now.scroll = 0.;
@@ -343,10 +380,15 @@ impl Finder {
             }
             match &new {
                 Ok(all) => {
-                    (p.entries, p.failed) = (all.clone(), None);
+                    let old = std::mem::replace(&mut p.entries, all.clone());
+                    p.failed = None;
                     folder::sort(&mut p.entries, sort.0, sort.1);
+                    let new = if first || self.style == Style::Icons { None } else { Change::between(&old, &p.entries) };
+                    if new.is_some() || old.len() != p.entries.len() {
+                        p.change = new;
+                    }
                 }
-                Err(e) => (p.entries, p.failed) = (vec![], Some(e.clone())),
+                Err(e) => (p.entries, p.failed, p.change) = (vec![], Some(e.clone()), None),
             }
             let wanted: Vec<_> = p.wanted.iter().filter(|n| p.entries.iter().any(|e| e.name == **n)).cloned().collect();
             if !wanted.is_empty() {
@@ -383,7 +425,22 @@ impl Finder {
     // ---- what is where ----
 
     pub fn bottom(&self) -> f64 {
-        self.size.1 - if self.status_bar { BAR } else { 0. } - if self.path_bar { BAR } else { 0. }
+        (self.size.1 - BAR * (self.bars[0].now() + self.bars[1].now())).round()
+    }
+    /// Where the status bar begins.
+    fn status(&self) -> f64 {
+        (self.size.1 - BAR * self.bars[1].now()).round()
+    }
+    /// As they were when the last window closed.
+    pub fn begin_bars(&mut self, path: bool, status: bool) {
+        (self.path_bar, self.status_bar, self.bars) = (path, status, [path, status].map(|on| Ease::new(on as u8 as f64)));
+    }
+    /// They come and go in a quarter of a second (cmdToggleStatusBar:, 0x100121490).
+    pub fn show_bars(&mut self, path: bool, status: bool) {
+        (self.path_bar, self.status_bar) = (path, status);
+        for (bar, on) in self.bars.iter_mut().zip([path, status]) {
+            bar.go(on as u8 as f64, 0.25);
+        }
     }
     fn width(&self) -> f64 {
         self.size.0 - SPLIT
@@ -415,7 +472,8 @@ impl Finder {
         }
     }
     fn placed(&self, pane: usize, i: usize) -> Rect {
-        self.cell(pane, i).moved(0., -self.panes[pane].scroll)
+        let (p, r) = (&self.panes[pane], self.cell(pane, i));
+        r.moved(0., p.change.as_ref().map_or(0., |m| m.off(i, r.h)) - p.scroll)
     }
     fn full(&self, pane: usize) -> f64 {
         let n = self.panes[pane].entries.len();
@@ -1213,22 +1271,16 @@ impl Finder {
         let back = if look.dark { (0.1176, 0.1176, 0.1176, 1.) } else { (1., 1., 1., 1.) };
         draw::colour(c, back);
         let _ = c.paint();
-        let mut next = None;
-        for pane in 0..self.panes.len() {
-            let r = self.room(pane);
-            if r.x + r.w < SPLIT || r.x > self.size.0 {
-                continue;
-            }
-            let _ = c.save();
-            // Icons go on under the toolbar and fade there
-            c.rectangle(r.x.max(SPLIT), if self.style == Style::Icons { 0. } else { r.y }, r.w - (SPLIT - r.x).max(0.), r.y + r.h - if self.style == Style::Icons { 0. } else { r.y });
-            c.clip();
-            next = shorter(next, self.paint_pane(c, pane));
-            let _ = c.restore();
-            if self.style == Style::Columns {
-                draw::fill(c, rect(r.x + r.w, TOP, 1., r.h), 0., look.separator());
-            }
+        let mut next = self.paint_files(c);
+        if let Some((picture, there)) = self.before.take_if(|b| b.1.moves()) {
+            let _ = c.set_source_surface(&picture, 0., 0.);
+            let _ = c.paint_with_alpha(there.now());
+            next = Some(Duration::ZERO);
+            self.before = Some((picture, there));
+        } else {
+            self.before = None;
         }
+        next = self.bars.iter().fold(next, |n, b| shorter(n, b.next()));
         let shade = cairo::LinearGradient::new(0., 0., 0., TOP);
         let moved = self.style == Style::Icons && self.panes[0].scroll > 0.;
         for (at, alpha) in [(0., 1.), (0.75, 0.9), (1., 0.)] {
@@ -1290,21 +1342,12 @@ impl Finder {
         }
     }
 
-    fn paint_pane(&mut self, c: &Context, pane: usize) -> Option<Duration> {
-        let (look, room) = (self.look, self.room(pane));
-        let seen = self.seen(pane);
+    fn paint_items(&mut self, c: &Context, pane: usize, which: std::ops::Range<usize>) {
+        let look = self.look;
         let front = self.active && pane == self.focus;
-        if self.style == Style::List {
-            // Stripes go on where there are no files
-            let first = ((self.panes[pane].scroll - LEAD) / ROW).floor().max(0.) as usize;
-            for i in (first..first + (room.h / ROW) as usize + 2).filter(|i| i % 2 == 1) {
-                let r = self.placed(pane, i);
-                draw::fill(c, rect(r.x + 10., r.y, r.w - 20., r.h), 8., if look.dark { (1., 1., 1., 12. / 255.) } else { (246. / 255., 247. / 255., 247. / 255., 1.) });
-            }
-        }
         let now = super::clock::seconds(std::time::SystemTime::now());
         let on = |alpha: f64| (1., 1., 1., alpha);
-        for i in seen {
+        for i in which {
             let target = matches!(self.target, Some(Hit::Item(p, n, _)) if (p, n) == (pane, i));
             let (r, chosen) = (self.placed(pane, i), self.panes[pane].chosen.contains(&i) || target);
             let front = front || target;
@@ -1361,15 +1404,59 @@ impl Finder {
             let (a, b) = self.column(3);
             draw::text(c, folder::fitting(&e.kinds, b - a - 10., width), 13., "", (a + 5., line), Some(b - a - 8.), second);
         }
+    }
+    fn paint_pane(&mut self, c: &Context, pane: usize) -> Option<Duration> {
+        let (look, room) = (self.look, self.room(pane));
+        let seen = self.seen(pane);
+        if self.style == Style::List {
+            // Stripes go on where there are no files
+            let first = ((self.panes[pane].scroll - LEAD) / ROW).floor().max(0.) as usize;
+            for i in (first..first + (room.h / ROW) as usize + 2).filter(|i| i % 2 == 1) {
+                let r = self.cell(pane, i).moved(0., -self.panes[pane].scroll);
+                draw::fill(c, rect(r.x + 10., r.y, r.w - 20., r.h), 8., if look.dark { (1., 1., 1., 12. / 255.) } else { (246. / 255., 247. / 255., 247. / 255., 1.) });
+            }
+        }
+        if self.panes[pane].change.as_ref().is_some_and(|m| !m.way.moves()) {
+            self.panes[pane].change = None;
+        }
+        let slides = self.panes[pane].change.as_ref().map(|m| (m.at, m.way.now(), m.gone.clone()));
+        // The room between the rows that move apart or together
+        let gap = |s: &Self, at: usize, part: f64| {
+            let r = s.cell(pane, at).moved(0., -s.panes[pane].scroll);
+            let _ = c.save();
+            c.rectangle(r.x, r.y, r.w, r.h * part);
+            c.clip();
+            r.h
+        };
+        if let Some((at, way, Some(entry))) = &slides {
+            let height = gap(self, *at, 1. - way);
+            c.translate(0., height * way);
+            let (change, chosen) = (self.panes[pane].change.take(), std::mem::take(&mut self.panes[pane].chosen));
+            self.panes[pane].entries.insert(*at, entry.clone());
+            self.paint_items(c, pane, *at..at + 1);
+            self.panes[pane].entries.remove(*at);
+            (self.panes[pane].change, self.panes[pane].chosen) = (change, chosen);
+            let _ = c.restore();
+        }
+        match slides {
+            Some((at, way, None)) if seen.contains(&at) => {
+                self.paint_items(c, pane, seen.start..at);
+                gap(self, at, way);
+                self.paint_items(c, pane, at..at + 1);
+                let _ = c.restore();
+                self.paint_items(c, pane, at + 1..seen.end);
+            }
+            _ => self.paint_items(c, pane, seen),
+        }
         if let Some(why) = self.panes[pane].failed.clone() {
             draw::centred(c, &why, 13., "", room.x + room.w / 2., room.y + room.h / 2., room.w - 40., look.secondary());
         }
-        let mut next = None;
+        let mut next = self.panes[pane].change.as_ref().and_then(|m| m.way.next());
         if let Some((p, i)) = self.editing.as_ref().map(|e| (e.0, e.1)).filter(|e| e.0 == pane) && i < self.panes[pane].entries.len() {
             let at = Self::field_at(self.style, self.name_at(p, i));
             draw::fill(c, at, 0., if look.dark { (0.1176, 0.1176, 0.1176, 1.) } else { (1., 1., 1., 1.) });
             let active = self.active;
-            next = self.editing.as_mut().and_then(|e| e.2.paint(c, look, at, active, false));
+            next = shorter(next, self.editing.as_mut().and_then(|e| e.2.paint(c, look, at, active, false)));
         }
         if let Some((from, _)) = self.band.as_ref().filter(|_| pane == self.under()) {
             let to = (self.at.0, self.at.1);
@@ -1444,10 +1531,34 @@ impl Finder {
         draw::text(c, &title, 15., "Semi-Bold", (x, 31.), Some(styles.x - x - 12.), if self.active { look.label() } else { look.secondary() });
     }
 
+    /// What is in the panes, on the window's colour.
+    fn paint_files(&mut self, c: &Context) -> Option<Duration> {
+        let look = self.look;
+        draw::colour(c, if look.dark { (0.1176, 0.1176, 0.1176, 1.) } else { (1., 1., 1., 1.) });
+        let _ = c.paint();
+        let mut next = None;
+        for pane in 0..self.panes.len() {
+            let r = self.room(pane);
+            if r.x + r.w < SPLIT || r.x > self.size.0 {
+                continue;
+            }
+            let _ = c.save();
+            // Icons go on under the toolbar and fade there
+            c.rectangle(r.x.max(SPLIT), if self.style == Style::Icons { 0. } else { r.y }, r.w - (SPLIT - r.x).max(0.), r.y + r.h - if self.style == Style::Icons { 0. } else { r.y });
+            c.clip();
+            next = shorter(next, self.paint_pane(c, pane));
+            let _ = c.restore();
+            if self.style == Style::Columns {
+                draw::fill(c, rect(r.x + r.w, TOP, 1., r.h), 0., look.separator());
+            }
+        }
+        next
+    }
+
     fn paint_bars(&mut self, c: &Context, back: Rgba) {
         let look = self.look;
         let bottom = self.bottom();
-        if self.path_bar {
+        if self.bars[0].now() > 0. {
             draw::fill(c, rect(SPLIT, bottom, self.width(), BAR), 0., back);
             draw::fill(c, rect(SPLIT, bottom, self.width(), 1.), 0., look.separator());
             let steps = self.steps_at();
@@ -1462,8 +1573,8 @@ impl Finder {
                 }
             }
         }
-        if self.status_bar {
-            let y = self.size.1 - BAR;
+        if self.bars[1].now() > 0. {
+            let y = self.status();
             draw::fill(c, rect(SPLIT, y, self.width(), BAR), 0., back);
             draw::fill(c, rect(SPLIT, y, self.width(), 1.), 0., look.separator());
             let (all, n) = (self.pane().entries.len(), self.pane().chosen.len());
@@ -1637,5 +1748,38 @@ impl Finder {
             },
             _ => return None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_row_slides() {
+        let all: Vec<Entry> = folder::read(Path::new("src/finder"), false).unwrap();
+        let mut less = all.clone();
+        less.remove(2);
+        let came = Change::between(&less, &all).unwrap();
+        assert!(came.at == 2 && came.gone.is_none() && came.off(1, 20.) == 0. && came.off(3, 20.) < -15.);
+        let went = Change::between(&all, &less).unwrap();
+        assert!(went.at == 2 && went.gone.is_some() && went.off(2, 20.) > 15.);
+        less.remove(0);
+        assert!(Change::between(&all, &less).is_none() && Change::between(&all, &all).is_none());
+    }
+    #[test]
+    fn a_folder_that_goes_while_a_row_slides() {
+        let dir = Path::new("src/finder");
+        let all = folder::read(dir, false).unwrap();
+        let mut f = Finder::new(Look { dark: true, plain: false, scale: 1. }, dir);
+        f.style = Style::List;
+        f.read(dir, Ok(all.clone()));
+        f.read(dir, Ok(all[..all.len() - 1].to_vec()));
+        assert!(f.panes[0].change.is_some());
+        let picture = draw::canvas(920., 436., 1.).unwrap();
+        f.paint(&Context::new(&picture).unwrap());
+        f.read(dir, Err("gone".into()));
+        f.paint(&Context::new(&picture).unwrap());
+        assert!(f.panes[0].change.is_none() && f.panes[0].entries.is_empty());
     }
 }

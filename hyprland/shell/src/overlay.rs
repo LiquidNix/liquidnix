@@ -47,6 +47,8 @@ pub enum Recipe {
     RowOpen,
     /// No glass: the pill behind an open title of the menu bar, below the bar's text.
     Title,
+    /// The knob of a slider or switch while it is held. The only glass above the client's picture.
+    Knob,
 }
 
 pub struct Gfx {
@@ -77,7 +79,8 @@ impl Marker {
         Ok(Self { subsurface, surface, viewport })
     }
     pub fn place(&self, gfx: &mut Gfx, r: Rect, radius: f64, recipe: Recipe) -> Result<(), Box<dyn Error>> {
-        let (w, h) = (1 + (radius * 4.).round() as i32, 1 + recipe as i32);
+        let (w, h) = (if recipe == Recipe::Knob { radius as i32 } else { 1 + (radius * 4.).round() as i32 }, 1 + recipe as i32);
+        let r = if recipe == Recipe::Knob { rect(r.x.floor(), r.y.floor(), r.w.floor(), r.h.floor()) } else { r };
         let (buffer, pixels) = gfx.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)?;
         pixels.fill(0);
         buffer.attach_to(&self.surface)?;
@@ -147,6 +150,13 @@ impl Scene {
             fill(c, r, radius, (v, v, v, 0.96 * alpha));
         }
         self.glass.push((r, radius, recipe, alpha));
+    }
+    /// A held knob, above everything that is drawn.
+    pub fn knob(&mut self, r: Rect, alpha: f64) {
+        if !self.look.plain && alpha > 0. {
+            let (r, more) = crate::draw::on_pixels(r, self.look.scale);
+            self.glass.push((r, more as f64, Recipe::Knob, alpha));
+        }
     }
     /// Blurs what was drawn. Takes the context, because its surface is changed.
     pub fn soften(&mut self, c: Context, sigma: f64) -> Result<(), cairo::Error> {

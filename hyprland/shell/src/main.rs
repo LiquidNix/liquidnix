@@ -1175,6 +1175,10 @@ impl State {
             }
             Event::Ask(question) => self.run_action(Action::Ask(question)),
             Event::Watched(what, items) => {
+                if let Some(Modal { popup: Popup::Control(panel), .. }) = &mut self.modal {
+                    panel.replace(if what == menu::Watch::Wifi { Part::WifiList } else { Part::BluetoothList }, items);
+                    return self.dirty();
+                }
                 if let Some(m) = self.menu().filter(|m| m.watch == Some(what) && !m.flashing()) {
                     m.replace(items);
                     self.dirty();
@@ -1503,23 +1507,45 @@ impl State {
                 self.slide(at.0);
             }
             Part::WifiList => {
-                return self.list(bar::networks(), area, Some(menu::Watch::Wifi));
+                return self.list(part, bar::networks(), Some(menu::Watch::Wifi));
             }
             Part::BluetoothList => {
-                return self.list(bar::bluetooth(), area, Some(menu::Watch::Bluetooth));
+                return self.list(part, bar::bluetooth(), Some(menu::Watch::Bluetooth));
             }
             Part::Output => {
-                return self.list(bar::sound_devices("sink"), area, None);
+                return self.list(part, bar::sound_devices("sink"), None);
             }
         }
         self.dirty();
     }
 
-    fn list(&mut self, items: Vec<Item>, area: draw::Rect, watch: Option<menu::Watch>) {
-        let output = self.modal.as_ref().and_then(|_| None);
-        let mut menu = Menu::new(items, Anchor::At(area.x, area.y));
-        menu.watch = watch;
-        self.open_popup(Popup::Menu(menu), output);
+    /// A module of Control Center opens into its list.
+    fn list(&mut self, part: Part, items: Vec<Item>, watch: Option<menu::Watch>) {
+        let events = self.sender.clone();
+        let Some(m) = &mut self.modal else { return };
+        let Popup::Control(panel) = &mut m.popup else { return };
+        panel.open(part, items);
+        m._open = watch.map(|what| {
+            let open = std::sync::Arc::new(());
+            system::watch(what, std::sync::Arc::downgrade(&open), events);
+            open
+        });
+        self.dirty();
+    }
+
+    fn in_list(&mut self, click: control::Click, at: (f64, f64)) {
+        match click {
+            control::Click::Switch(part) => return self.control(part, draw::Rect::default(), at),
+            control::Click::Row(action, window) => {
+                if window {
+                    self.close_popup();
+                }
+                self.run_action(action);
+                let _ = self.jobs.send(Job::Poll);
+            }
+            control::Click::Nothing => {}
+        }
+        self.dirty();
     }
 
     fn slide(&mut self, x: f64) {
@@ -1561,8 +1587,9 @@ impl State {
                     Popup::Spotlight(s) => s.point(size, at),
                     Popup::Alert(a) => a.point(at),
                     Popup::Switcher(s) => s.point(size, at),
+                    Popup::Center if self.notes.drag(at).is_some() => Outcome::Redraw,
                     Popup::Center => if self.notes.point(size, top, true, Some(at)) { Outcome::Redraw } else { Outcome::Nothing },
-                    Popup::Control(_) => Outcome::Nothing,
+                    Popup::Control(panel) => if panel.point(size, top, at) { Outcome::Redraw } else { Outcome::Nothing },
                 }
             }
             (PointerEventKind::Release { .. }, Popup::Menu(menu) | Popup::Bar(menu, ..)) => menu.release(size, at, now),
@@ -1570,6 +1597,10 @@ impl State {
                 panel.release();
                 Outcome::Redraw
             }
+            (PointerEventKind::Release { .. }, Popup::Center) => match self.notes.let_go(size, top, true, at) {
+                Some(c) => return self.note_click(c, at),
+                None => Outcome::Nothing,
+            },
             (PointerEventKind::Release { .. }, Popup::Alert(a)) => a.release(at),
             (PointerEventKind::Release { .. }, Popup::Spotlight(s)) => s.release(size, at, &self.apps),
             (PointerEventKind::Release { .. }, _) => {
@@ -1581,10 +1612,19 @@ impl State {
                 Popup::Spotlight(s) => s.click(size, at, &self.apps),
                 Popup::Switcher(s) => s.click(size, at),
                 Popup::Alert(a) => a.press(at),
+                Popup::Control(panel) if panel.is_open() => match panel.click(size, top, at) {
+                    Some(click) => return self.in_list(click, at),
+                    None => {
+                        panel.back();
+                        m._open = None;
+                        Outcome::Redraw
+                    }
+                },
                 Popup::Control(_) => match control::hit(&self.status, size, top, at) {
                     Some((part, area)) => return self.control(part, area, at),
                     None => Outcome::Close,
                 },
+                Popup::Center if self.notes.grab(size, top, true, at) => Outcome::Nothing,
                 Popup::Center => match self.notes.click(size, top, true, at) {
                     Some(c) => return self.note_click(c, at),
                     None => Outcome::Close,
@@ -1639,9 +1679,18 @@ impl State {
         match e.kind {
             PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } | PointerEventKind::Leave { .. } => {
                 let inside = !matches!(e.kind, PointerEventKind::Leave { .. });
+                if inside && self.notes.drag(e.position).is_some() {
+                    return self.dirty_notes();
+                }
                 if self.notes.point(size, top, false, inside.then_some(e.position)) {
                     self.dirty_notes();
                     self.plan_banners();
+                }
+            }
+            PointerEventKind::Press { button: 0x110, .. } if self.notes.grab(size, top, false, e.position) => {}
+            PointerEventKind::Release { button: 0x110, .. } => {
+                if let Some(c) = self.notes.let_go(size, top, false, e.position) {
+                    self.note_click(c, e.position);
                 }
             }
             PointerEventKind::Press { button: 0x110, .. } => {
@@ -1700,6 +1749,16 @@ impl State {
                 _ => s.key(&key, &self.apps),
             },
             Popup::Alert(a) => a.key(&key),
+            Popup::Control(panel) if panel.is_open() => match panel.key(&key) {
+                Some(click) => return self.in_list(click, (0., 0.)),
+                // A second one, while the list is still going, closes the panel
+                None if key == Key::Escape && !panel.back() => Outcome::Close,
+                None if key == Key::Escape => {
+                    m._open = None;
+                    Outcome::Redraw
+                }
+                None => Outcome::Nothing,
+            },
             Popup::Control(_) | Popup::Center if key == Key::Escape => Outcome::Close,
             _ => Outcome::Nothing,
         };

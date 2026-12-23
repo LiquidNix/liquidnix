@@ -1,10 +1,10 @@
 //! The window: System Settings' places and colours, read from SwiftUI itself, and what is under the mouse.
 //! Everything is counted from the window's upper left corner in points.
 use super::screens::Screen;
-use crate::{draw::{self, Look, Rect, Rgba, rect}, motion::Spring, field::Field, panes::{self, Act, Control, Ends, PANES, Pane, Row, Section}, system::System, window::{Pressed, Wish}, settings, shortcuts};
+use crate::{draw::{self, Look, Rect, Rgba, rect}, motion::{Grip, Spring}, field::Field, panes::{self, Act, Control, Ends, PANES, Pane, Row, Section}, system::System, window::{Pressed, Wish}, settings, shortcuts};
 use cairo::{Context, ImageSurface};
 use serde_json::{Value, json};
-use std::{cell::RefCell, collections::HashMap, rc::Rc, time::{Duration, Instant}};
+use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc, time::{Duration, Instant}};
 
 pub const WIDTH: f64 = 723.;
 pub const HEIGHT: f64 = 582.;
@@ -91,7 +91,9 @@ pub struct View {
     /// A display in the hand: its row and number, where it was taken, where the mouse is.
     carried: Option<(usize, usize, usize, (f64, f64), (f64, f64))>,
     switches: HashMap<String, (Spring, f64)>,
-    held: Spring,
+    held: Grip,
+    /// The held knob in the last picture, and how much glass it is.
+    glass: Cell<Option<(Rect, f64)>>,
     drawn: Option<Instant>,
     pub icons: Option<crate::apps::Icons>,
     /// Icons that are not there yet, and those that were asked for before.
@@ -168,7 +170,7 @@ impl View {
         let pane = if panes::exists(pane) { pane } else { "appearance" }.to_string();
         let mut v = Self {
             look, active: true, height: HEIGHT, pane, now, entry: None, past: vec![], future: vec![], sections: vec![], values: HashMap::new(), trackpad: panes::has_trackpad(),
-            scroll: 0., search: String::new(), typing: false, hover: None, pressed: None, recording: None, clicked: None, asked: None, answer: None, levels: HashMap::new(), sliding: None, carried: None, lifted: None, switches: HashMap::new(), held: Spring::new(0.), drawn: None, side: 0., icons: None, wanted: vec![], sought: Default::default(), blinks: None,
+            scroll: 0., search: String::new(), typing: false, hover: None, pressed: None, recording: None, clicked: None, asked: None, answer: None, levels: HashMap::new(), sliding: None, carried: None, lifted: None, switches: HashMap::new(), held: Grip::new(), glass: Cell::new(None), drawn: None, side: 0., icons: None, wanted: vec![], sought: Default::default(), blinks: None,
         };
         v.refresh();
         v.begin();
@@ -662,7 +664,7 @@ impl View {
         if done.is_some() {
             // The same click is also one on a button, which does its thing when it is let go
             if let Some(Hit::Control(s, r, _)) = &hit && matches!(self.sections[*s].rows[*r].control, Control::Buttons(_) | Control::Switch(_) | Control::Turn(..)) {
-                self.held.response(1., 0.25, 0.75);
+                if matches!(self.sections[*s].rows[*r].control, Control::Buttons(_)) { self.held.hold() } else { self.held.hold_switch() }
                 self.pressed = hit;
             }
             return done;
@@ -681,7 +683,7 @@ impl View {
             }
             Hit::Control(s, r, part) => match &self.sections[s].rows[r].control {
                 Control::Slider { .. } | Control::Level(..) => {
-                    self.held.response(1., 0.25, 0.75);
+                    self.held.hold();
                     self.sliding = Some((s, r, 0.));
                     return self.slide(s, r, p.0);
                 }
@@ -698,7 +700,8 @@ impl View {
                     let y = self.layout().1.iter().find(|q| (q.section, q.row) == (s, r))?.at.y - self.scroll + 30.;
                     return Some(Effect::Popup(t.menu.clone(), usize::MAX, (RIGHT - 15., y)));
                 }
-                _ => self.held.response(1., 0.25, 0.75),
+                Control::Switch(_) | Control::Tray(_) | Control::Turn(..) => self.held.hold_switch(),
+                _ => self.held.hold(),
             },
             // From where in the pane, which may scroll meanwhile
             Hit::Line(s, r) if matches!(self.sections[s].rows[r].control, Control::Thing(_)) => self.pressed = None,
@@ -708,7 +711,7 @@ impl View {
         None
     }
     pub fn release(&mut self, p: (f64, f64)) -> Option<Effect> {
-        self.held.response(0., 0.25, 0.75);
+        self.held.release();
         if let Some((_, f)) = &mut self.entry {
             f.release();
         }
@@ -927,6 +930,10 @@ impl View {
             _ => 0.,
         }
     }
+    /// Where the window has glass in front of it: the knob that is held.
+    pub fn glass(&self) -> Option<(Rect, f64)> {
+        self.glass.get()
+    }
     pub fn moves(&self) -> bool {
         !self.held.settled() || self.switches.values().any(|s| !s.0.settled()) || self.edge() != 0.
     }
@@ -945,7 +952,7 @@ impl View {
         let dt = self.drawn.replace(now).map_or(0., |d| (now - d).as_secs_f64().min(0.05));
         self.wheel(CARD.0, self.edge() * 400. * dt);
         self.held.step(dt);
-        self.held.rest();
+        self.glass.set(None);
         for (s, age) in self.switches.values_mut() {
             *age += dt;
             s.step(dt);
@@ -1136,7 +1143,7 @@ impl View {
                     Control::Tray(id) => (id.clone(), !panes::lines("tray.hidden").contains(id)),
                     _ => return,
                 };
-                let grip = if self.pressed == Some(Hit::Control(p.section, p.row, 0)) { self.held.x } else { 0. };
+                let grip = if self.pressed == Some(Hit::Control(p.section, p.row, 0)) { Some(self.held) } else { None };
                 let target = on as u8 as f64;
                 let (s, age) = self.switches.entry(name).or_insert((Spring::new(target), 1.));
                 if s.target != target {
@@ -1148,20 +1155,20 @@ impl View {
                 let t = rect(RIGHT - 36., at.y + 10., 36., 16.);
                 draw::fill(c, t, 8., scaled(look.track(), 1. - x.clamp(0., 1.)));
                 draw::fill(c, t, 8., scaled(accent, x.clamp(0., 1.)));
-                self.knob(c, rect(t.x + 1. + 13. * x, t.y + 1., 21., 14.), grip);
+                self.knob(c, rect(t.x + 1. + 13. * x, t.y + 1., 21., 14.), SWITCH_GROWS, grip);
             }
             Control::Slider { key, low, high, ends, marks } => {
                 let t = Self::track(r, at).unwrap_or_default();
                 let mine = self.sliding.filter(|s| (s.0, s.1) == (p.section, p.row));
                 let part = mine.map_or_else(|| self.value(key).as_f64().map_or(0., |v| ((v - low) / (high - low)).clamp(0., 1.)), |s| s.2);
-                let grip = if self.pressed == Some(Hit::Control(p.section, p.row, 0)) { self.held.x } else { 0. };
+                let grip = if self.pressed == Some(Hit::Control(p.section, p.row, 0)) { Some(self.held) } else { None };
                 let line = rect(t.x, t.y + 5., t.w, 6.);
                 draw::fill(c, line, 3., look.track());
                 draw::fill(c, rect(line.x, line.y, 10. + (t.w - 20.) * part, 6.), 3., accent);
                 for i in 0..*marks {
                     draw::circle(c, t.x + 10. + (t.w - 20.) * i as f64 / (*marks - 1) as f64, t.y + 15., 1., look.tertiary());
                 }
-                self.knob(c, rect(t.x + (t.w - 20.) * part, t.y, 20., 16.), grip);
+                self.knob(c, rect(t.x + (t.w - 20.) * part, t.y, 20., 16.), (1.25, 1.25), grip);
                 let base = t.y + 12.;
                 let low = draw::width(ends.0, 11., "").ceil();
                 draw::text(c, ends.0, 11., "", (t.x - 4. - low, base), None, look.label());
@@ -1172,11 +1179,11 @@ impl View {
                 let t = Self::track(r, at).unwrap_or_default();
                 let mine = self.sliding.filter(|s| (s.0, s.1) == (p.section, p.row)).map(|s| s.2);
                 let part = mine.or(self.levels.get(id).filter(|l| l.1.elapsed() < Duration::from_millis(600)).map(|l| l.0)).unwrap_or(*value).clamp(0., 1.);
-                let grip = if self.pressed == Some(Hit::Control(p.section, p.row, 0)) { self.held.x } else { 0. };
+                let grip = if self.pressed == Some(Hit::Control(p.section, p.row, 0)) { Some(self.held) } else { None };
                 let line = rect(t.x, t.y + 5., t.w, 6.);
                 draw::fill(c, line, 3., look.track());
                 draw::fill(c, rect(line.x, line.y, 10. + (t.w - 20.) * part, 6.), 3., accent);
-                self.knob(c, rect(t.x + (t.w - 20.) * part, t.y, 20., 16.), grip);
+                self.knob(c, rect(t.x + (t.w - 20.) * part, t.y, 20., 16.), (1.25, 1.25), grip);
                 match ends {
                     Ends::Speakers => {
                         crate::symbols::symbol(c, crate::symbols::Symbol::Speaker(0), t.x - 11., t.y + 7.5, 13., look.secondary());
@@ -1240,6 +1247,17 @@ impl View {
                 draw::fill(c, whole, 6., look.quinary());
                 draw::fill(c, whole, 6., if look.dark { (1., 1., 1., 0.03) } else { (0., 0., 0., 0.03) });
                 draw::fill(c, Self::segment(*chosen, all.len(), at), 6., accent);
+                // Nothing moves in it: what is pressed has a tint at once, twice when it isn't the chosen one
+                let down = |i| self.pressed == Some(Hit::Control(p.section, p.row, i)) && self.hover == self.pressed;
+                for i in 0..all.len() {
+                    let b = Self::segment(i, all.len(), at);
+                    for _ in 0..if !down(i) { 0 } else if i == *chosen { 1 } else { 2 } {
+                        draw::fill(c, b, 6., look.track());
+                    }
+                    if i > 0 && i != *chosen && i - 1 != *chosen && !down(i) && !down(i - 1) {
+                        draw::fill(c, rect(b.x - 1., b.y + 5., 1., 14.), 0.5, look.separator());
+                    }
+                }
                 for (i, (name, _)) in all.iter().enumerate() {
                     let b = Self::segment(i, all.len(), at);
                     draw::centred(c, name, 13., "", b.x + b.w / 2., b.y + 17., b.w - 16., if i == *chosen && self.active { (1., 1., 1., 1.) } else { look.label() });
@@ -1569,14 +1587,25 @@ impl View {
         draw::image(c, icons.get(name), at, 1.);
     }
 
-    /// White with the two shadows of LiftPortalView. In the hand it grows by a quarter, as DesignLibrary's knobs do.
-    fn knob(&self, c: &Context, r: Rect, held: f64) {
-        let r = rect(r.x - r.w * held / 8., r.y - r.h * held / 8., r.w * (1. + held / 4.), r.h * (1. + held / 4.));
-        shadow(c, r, r.h / 2., 12., 3., 0.1);
-        shadow(c, r, r.h / 2., 2., 1., 0.1);
-        draw::fill(c, r, r.h / 2., (1., 1., 1., 1.));
+    /// White with the two shadows of LiftPortalView. In the hand it grows and turns to glass, which the plugin draws over the window.
+    fn knob(&self, c: &Context, r: Rect, grows: (f64, f64), held: Option<Grip>) {
+        let (x, glass) = held.map_or((0., 0.), |h| (h.x(), if self.look.plain { 0. } else { h.glass() }));
+        let (w, h) = (r.w * (1. + (grows.0 - 1.) * x), r.h * (1. + (grows.1 - 1.) * x));
+        let r = rect(r.x + (r.w - w) / 2., r.y + (r.h - h) / 2., w, h);
+        if glass > 0. {
+            let (x, y) = c.user_to_device(r.x, r.y);
+            self.glass.set(Some((rect(x, y, r.w, r.h), glass)));
+        }
+        if glass < 1. {
+            shadow(c, r, r.h / 2., 12., 3., 0.1 * (1. - glass));
+            shadow(c, r, r.h / 2., 2., 1., 0.1 * (1. - glass));
+            draw::fill(c, r, r.h / 2., (1., 1., 1., 1. - glass));
+        }
     }
 }
+
+/// How much the knob of a switch grows in the hand: 21 × 14 to 33 × 22.
+const SWITCH_GROWS: (f64, f64) = (33. / 21., 22. / 14.);
 
 /// Three wide, inside of the shape's edge.
 fn ring(c: &Context, r: Rect, radius: f64, ink: Rgba) {
