@@ -9,30 +9,25 @@ GLYPH = {'close': 'Close', 'minimize': 'Minimize', 'zoom': 'Zoom', 'fullscreen-e
 BASE = {'fullscreen-enter': 'zoom', 'fullscreen-exit': 'zoom', 'close-unsaved': 'close'}
 
 
-def coverage(scale, inner, outer, sub=16):
-    """Share of each pixel between two radii around the centre of the 14 pt square."""
-    n, step = 14 * scale, 1 / (scale * sub)
+def coverage(scale, inner, outer):
+    """Share of each pixel between two radii around the centre of the 14 pt square, as QuartzCore softens an edge: sat(.5 - d / fwidth(d)),
+    where fwidth is the difference between neighbours in a block of 2 x 2 pixels. Checked against the pixels of a Mac."""
+    n = 14 * scale
+    far = [[((x + .5 - n / 2) ** 2 + (y + .5 - n / 2) ** 2) ** .5 for x in range(n)] for y in range(n)]
     out = []
     for y in range(n):
         for x in range(n):
-            far = max(abs(x + .5 - n / 2), abs(y + .5 - n / 2)) / scale
-            if far + 1 < inner / 2 ** .5:
-                out.append(0.)
-                continue
-            hit = 0
-            for j in range(sub):
-                dy = (y * sub + j + .5) * step - 7
-                for i in range(sub):
-                    dx = (x * sub + i + .5) * step - 7
-                    hit += inner * inner <= dx * dx + dy * dy < outer * outer
-            out.append(hit / sub ** 2)
+            x0, y0 = x & ~1, y & ~1
+            wide = max(abs(far[y][x0 + 1] - far[y][x0]) + abs(far[y0 + 1][x] - far[y0][x]), 1e-6)
+            of = lambda r: min(max(.5 - (far[y][x] - r * scale) / wide, 0), 1) if r else 0
+            out.append(of(outer) - of(inner))
     return out
 
 
 def shapes(scale, cache={}):
     if scale not in cache:
-        sub = 16 if scale == 1 else 4
-        cache[scale] = coverage(scale, 0, 7, sub), coverage(scale, 6.5, 7, sub)
+        # The ring is a layer .25 inside the button with a border of .5
+        cache[scale] = coverage(scale, 0, 7), coverage(scale, 6.25, 6.75)
     return cache[scale]
 
 
@@ -58,8 +53,8 @@ def button(folder, name, state, appearance, scale):
                 v = min(1, d + c * a) if light else max(0, d - a * (1 - c))
                 v = min(1, v + .65 * r * c) if light else max(0, v - .65 * r * (1 - c))
                 v = v - d * (1 - a)
-            else:
-                v = max(0, c * a - .65 * r * (1 - c))
+            else:                                       # the ring darkens the bar below it too, where the edge is soft
+                v = max(0, BAR[appearance] * (1 - a) + c * a - .65 * r * (1 - c)) - BAR[appearance] * (1 - a)
             if state == 'pressed':
                 v *= 1 - .1706 * a
             if mark:

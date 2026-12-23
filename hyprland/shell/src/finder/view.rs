@@ -23,6 +23,9 @@ const SIDE: f64 = 12.;
 const ABOVE: f64 = 20.;
 pub const SHIFT: u32 = 1;
 pub const COMMAND: u32 = 4 | 64;
+pub const OPTION: u32 = 8;
+/// So far the pointer has to go with a file in the hand before the file comes along. Not read yet.
+const GRIP: f64 = 4.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Style {
@@ -93,6 +96,8 @@ pub enum Effect {
     Read,
     /// The button of a question, by its number.
     Answer(usize),
+    /// The chosen files of this pane come along with the pointer.
+    Carry(usize),
     Stop,
     Minimize,
     Zoom,
@@ -223,6 +228,11 @@ pub struct Finder {
     pub editing_soon: Option<(usize, usize, Instant)>,
     hover: Option<Hit>,
     pressed: Option<Hit>,
+    grip: Option<(f64, f64)>,
+    /// What is in the hand comes from here.
+    pub carried: Vec<PathBuf>,
+    /// The place that gets what is dragged.
+    target: Option<Hit>,
     at: (f64, f64),
     pub held: u32,
     /// A rectangle around files: where it began, counted in the folder, and what was chosen before.
@@ -244,7 +254,7 @@ impl Finder {
         Self {
             look, active: true, size: (920., 436.), style: Style::Icons, sort: (Sort::Name, true), hidden: false, path_bar: false, status_bar: false, day24: false,
             panes: vec![Pane::new(path)], focus: 0, across: 0., past: vec![], future: vec![], sides: vec![], free: String::new(), work: None, icons: None, wanted: vec![], asked: Default::default(),
-            widths: COLUMNS.map(|c| c.2), question: None, editing: None, editing_soon: None, hover: None, pressed: None, at: (-1., -1.), held: 0, band: None, pulling: None,
+            widths: COLUMNS.map(|c| c.2), question: None, editing: None, editing_soon: None, hover: None, pressed: None, grip: None, carried: vec![], target: None, at: (-1., -1.), held: 0, band: None, pulling: None,
             knob: None, typed: (String::new(), None), scrolled: None,
         }
     }
@@ -626,6 +636,77 @@ impl Finder {
         }).or(Some(Hit::Nothing(pane)))
     }
 
+    // ---- dragging files ----
+
+    /// Whether the pointer takes files with it now.
+    pub fn takes(&mut self, p: (f64, f64)) -> Option<Effect> {
+        let (Some(from), Some(Hit::Item(pane, i, _))) = (self.grip, self.pressed) else { return None };
+        if self.editing.is_some() || self.in_trash() || (p.0 - from.0).hypot(p.1 - from.1) < GRIP || !self.panes.get(pane)?.chosen.contains(&i) {
+            return None;
+        }
+        (self.grip, self.pressed, self.editing_soon) = (None, None, None);
+        self.carried = self.chosen();
+        (!self.carried.is_empty()).then_some(Effect::Carry(pane))
+    }
+    /// How large the picture in the hand is, where the pointer has it, and which files are in it: those that can be seen, as they lie.
+    pub fn in_hand(&self, pane: usize) -> ((f64, f64), (f64, f64), Vec<usize>) {
+        let room = self.room(pane);
+        let all: Vec<usize> = self.seen(pane).filter(|i| self.panes[pane].chosen.contains(i)).collect();
+        let places = all.iter().map(|i| self.placed(pane, *i));
+        let (x, y, r, b) = places.fold((f64::MAX, f64::MAX, 0_f64, 0_f64), |a, p| (a.0.min(p.x), a.1.min(p.y), a.2.max(p.x + p.w), a.3.max(p.y + p.h)));
+        let r = r.min(room.x + room.w);
+        ((r - x, b - y), (self.at.0 - x, self.at.1 - y), all)
+    }
+    pub fn paint_hand(&mut self, c: &Context, pane: usize, all: &[usize]) {
+        let places: Vec<Rect> = all.iter().map(|i| self.placed(pane, *i)).collect();
+        let (x, y) = places.iter().fold((f64::MAX, f64::MAX), |a, p| (a.0.min(p.x), a.1.min(p.y)));
+        c.translate(-x, -y);
+        for (i, r) in all.iter().zip(places) {
+            let (e, name) = (self.panes[pane].entries[*i].clone(), self.name_at(pane, *i));
+            let pill = |c: &Context, text: &str, size: f64, left: f64, line: f64| {
+                draw::fill(c, rect(left - 4., line - size - 1., draw::width(text, size, "") + 8., size + 5.), 5., self.look.accent());
+                draw::text(c, text, size, "", (left, line), None, (1., 1., 1., 1.));
+            };
+            if self.style == Style::Icons {
+                for (n, line) in lines(&e.shown, CELL).iter().enumerate() {
+                    pill(c, line, 12., name.x + name.w / 2. - draw::width(line, 12., "") / 2., name.y + 16. * n as f64 + 13.);
+                }
+                self.icon(c, &e, rect(r.x + 24., r.y + 4., ICON, ICON));
+            } else {
+                pill(c, &middle(&e.shown, name.w, 13.), 13., name.x, r.y + r.h / 2. + 4.5);
+                self.icon(c, &e, rect(r.x + if self.style == Style::List { 26. } else { 16. }, r.y + 2., 16., 16.));
+            }
+        }
+    }
+    /// The folder under the pointer, for things that are let go there.
+    fn folder_at(&self, hit: Hit) -> Option<PathBuf> {
+        Some(match hit {
+            Hit::Item(pane, i, _) => {
+                let p = &self.panes[pane];
+                let e = p.entries.get(i)?;
+                if e.folder { p.path.join(&e.name) } else { p.path.clone() }
+            }
+            Hit::Nothing(pane) => self.panes[pane].path.clone(),
+            Hit::Side(i) => self.sides[i].path.clone()?,
+            Hit::Path(i) => self.steps_at().into_iter().nth(i).map(|s| s.1).filter(|p| p.is_dir())?,
+            _ => return None,
+        })
+    }
+    /// The folder for what is dragged over this place. None: it can't go there.
+    pub fn over(&mut self, p: Option<(f64, f64)>) -> Option<PathBuf> {
+        let hit = p.and_then(|p| self.at(p)).filter(|_| self.question.is_none());
+        let to = hit.and_then(|h| Some((h, self.folder_at(h)?)));
+        // Not into itself, nor where it is already, unless that makes a copy
+        let to = to.filter(|(_, d)| {
+            !self.carried.iter().any(|c| d.starts_with(c)) && (self.held & OPTION != 0 || self.carried.is_empty() || !self.carried.iter().all(|c| c.parent() == Some(d)))
+        });
+        self.target = to.as_ref().map(|t| match t.0 {
+            Hit::Item(pane, i, _) if !self.panes[pane].entries[i].folder => Hit::Nothing(pane),
+            h => h,
+        });
+        to.map(|t| t.1)
+    }
+
     // ---- the pointer ----
 
     /// True if it has to be drawn again.
@@ -682,6 +763,7 @@ impl Finder {
     pub fn press(&mut self, p: (f64, f64), clicks: u32) -> Vec<Effect> {
         self.at = p;
         self.editing_soon = None;
+        self.grip = Some(p);
         let hit = self.at(p);
         (self.pressed, self.hover) = (hit, hit);
         let Some(hit) = hit else { return vec![] };
@@ -771,6 +853,7 @@ impl Finder {
 
     pub fn release(&mut self, p: (f64, f64)) -> Vec<Effect> {
         let pressed = self.pressed.take();
+        self.grip = None;
         (self.pulling, self.knob, self.band) = (None, None, None);
         if let Some(e) = &mut self.editing {
             e.2.release();
@@ -1222,7 +1305,9 @@ impl Finder {
         let now = super::clock::seconds(std::time::SystemTime::now());
         let on = |alpha: f64| (1., 1., 1., alpha);
         for i in seen {
-            let (r, chosen) = (self.placed(pane, i), self.panes[pane].chosen.contains(&i));
+            let target = matches!(self.target, Some(Hit::Item(p, n, _)) if (p, n) == (pane, i));
+            let (r, chosen) = (self.placed(pane, i), self.panes[pane].chosen.contains(&i) || target);
+            let front = front || target;
             let e = self.panes[pane].entries[i].clone();
             let edited = self.editing.as_ref().is_some_and(|x| (x.0, x.1) == (pane, i));
             let ink = if chosen && front { on(1.) } else { look.label() };
@@ -1419,7 +1504,7 @@ impl Finder {
                 draw::text(c, &s.title, 13., "", (22., y + 4.5), Some(SPLIT - 44.), look.secondary());
                 continue;
             }
-            if here == Some(i) || self.pressed == Some(Hit::Side(i)) {
+            if here == Some(i) || self.pressed == Some(Hit::Side(i)) || self.target == Some(Hit::Side(i)) {
                 draw::fill(c, r, 8., look.quaternary());
             }
             symbols::menu(c, s.icon, 38., y, if here == Some(i) && self.active { look.accent() } else { look.label() });

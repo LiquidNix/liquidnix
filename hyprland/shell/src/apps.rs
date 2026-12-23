@@ -158,10 +158,14 @@ pub fn suggested(apps: &[App], most: usize) -> Vec<&App> {
     found.into_iter().map(|f| f.0).take(most).collect()
 }
 
-/// Runs a shell command on its own: it survives this program.
 /// New versions of everything, in a terminal: it asks, and for the password too.
 pub const UPDATE: &str = "exec ${TERMINAL:-kitty} sh -c 'if command -v paru >/dev/null; then paru; elif command -v yay >/dev/null; then yay; else sudo pacman -Syu; fi; echo; echo Press Return to close; read -r _'";
 
+/// The newest LiquidNix.
+#[allow(dead_code)] // for Settings
+pub const UPDATE_OURS: &str = "exec ${TERMINAL:-kitty} sh -c 'liquidnix update; echo; echo Press Return to close; read -r _'";
+
+/// Runs a shell command on its own: it survives this program.
 pub fn spawn(command: &str) {
     let result = Command::new("setsid").args(["-f", "sh", "-c", command]).stdout(std::process::Stdio::null()).status();
     if let Err(e) = result {

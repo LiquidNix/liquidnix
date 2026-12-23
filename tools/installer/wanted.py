@@ -16,9 +16,9 @@ KINDS={
     'CoreServices/loginwindow\\.app'+RES+'(?:LogOut|Restart|ShutDown)\\.tiff'],
  'capture':['usr/sbin/screencapture','cursors/screenshotwindow/(?:cursor\\.pdf|info\\.plist)'],
  'icons':[APPS+'/Contents/(?:Info\\.plist|Resources/Assets\\.car|Resources/[^/]*Icon[^/]*\\.icns)','CoreTypes\\.bundle'+RES+'(?:(?:Full)?TrashIcon\\.icns|Assets\\.car)'],
- # The pictures in the pages. The icons beside them are drawn by IconServices from a symbol and a colour, which we don't do yet
+ # The pictures in the pages. The icons beside them are drawn from the symbols
  # Setup Assistant has the large pictures of light and dark, for the first start
- 'settings':['ExtensionKit/Extensions/(?:Appearance|DisplaysExt)\\.appex'+RES+'Assets\\.car','CoreServices/Setup Assistant\\.app'+RES+'Assets\\.car'],
+ 'settings':['SFSymbols\\.framework/Versions/A/Resources/CoreGlyphs(?:Private)?\\.bundle'+RES+'Assets\\.car','ExtensionKit/Extensions/(?:Appearance|DisplaysExt)\\.appex'+RES+'Assets\\.car','CoreServices/Setup Assistant\\.app'+RES+'Assets\\.car'],
  'wallpapers':['System/Library/Wallpapers/\\.default/DefaultAerial\\.jpg','NeptuneOneWallpaper\\.appex'+RES+'Tahoe(?:Light|Dark)\\.heic'],
  # Only taken when asked for: 260 MB
  'more-wallpapers':['System/Library/Desktop Pictures/[^/]+\\.heic'],

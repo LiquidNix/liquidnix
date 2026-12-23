@@ -311,6 +311,11 @@ fn export_own(to: &std::path::Path, size: f64) -> Result<(), Box<dyn std::error:
     }
     Ok(())
 }
+/// One of our own set, also where Apple's are on this computer: for pictures that would have come as a whole.
+#[allow(dead_code)] // only Settings
+pub fn ours(c: &Context, name: &str, x: f64, y: f64, size: f64, ink: Rgba) {
+    own(c, name, x, y, size, ink);
+}
 fn own(c: &Context, name: &str, x: f64, y: f64, size: f64, ink: Rgba) {
     let known = match name {
         "bar-wifi" => Some(Symbol::Wifi),
@@ -319,6 +324,9 @@ fn own(c: &Context, name: &str, x: f64, y: f64, size: f64, ink: Rgba) {
         "speaker-2" => Some(Symbol::Speaker(2)),
         "speaker-muted" => Some(Symbol::Speaker(-1)),
         "sun" => Some(Symbol::Sun),
+        "bluetooth" => Some(Symbol::Bluetooth),
+        "moon" => Some(Symbol::Moon),
+        "contrast" => Some(Symbol::Contrast),
         _ => None,
     };
     if let Some(s) = known {
@@ -463,6 +471,155 @@ fn own(c: &Context, name: &str, x: f64, y: f64, size: f64, ink: Rgba) {
             let _ = c.stroke();
             line(&[(0., -9.), (0., -0.6)]);
         }
+        "globe" => {
+            c.arc(0., 0., 8.4, 0., TAU);
+            let _ = c.stroke();
+            line(&[(-8., 0.), (8., 0.)]);
+            line(&[(0., -8.), (0., 8.)]);
+            for side in [-1., 1.] {
+                c.move_to(0., -8.4);
+                c.curve_to(side * 5.4, -4., side * 5.4, 4., 0., 8.4);
+                let _ = c.stroke();
+            }
+        }
+        "shield" => {
+            c.move_to(0., -9.);
+            c.line_to(7.4, -6.2);
+            c.curve_to(7.4, 2., 5.6, 6.2, 0., 9.4);
+            c.curve_to(-5.6, 6.2, -7.4, 2., -7.4, -6.2);
+            c.close_path();
+            let _ = c.fill();
+        }
+        "bell" => {
+            c.move_to(-7.6, 5.);
+            c.curve_to(-4.6, 2.6, -5.6, -1., -5.2, -3.4);
+            c.curve_to(-4.6, -9.6, 4.6, -9.6, 5.2, -3.4);
+            c.curve_to(5.6, -1., 4.6, 2.6, 7.6, 5.);
+            c.close_path();
+            let _ = c.fill_preserve();
+            let _ = c.stroke();
+            dot(0., 8., 1.8);
+        }
+        "figure" => {
+            c.arc(0., 0., 8.8, 0., TAU);
+            let _ = c.stroke();
+            dot(0., -4.8, 1.6);
+            line(&[(-4.6, -1.6), (4.6, -1.6)]);
+            line(&[(0., -1.4), (0., 1.4), (-2.4, 5.4)]);
+            line(&[(0., 1.4), (2.4, 5.4)]);
+        }
+        "dock" => {
+            frame(rect(-9.5, -7.5, 19., 15.), 2.6);
+            block(rect(-6., 2.6, 12., 2.8), 1.);
+        }
+        "lock" => {
+            block(rect(-6., -1.6, 12., 10.), 2.2);
+            c.arc(0., -4.2, 3.8, PI, 0.);
+            c.line_to(3.8, -1.);
+            c.move_to(-3.8, -4.2);
+            c.line_to(-3.8, -1.);
+            let _ = c.stroke();
+        }
+        "people" => {
+            for (x, k) in [(5.2, 0.82), (-3.6, 1.)] {
+                dot(x, 0.6 - 5. * k, 3.3 * k);
+                c.arc(x, 7., 5.6 * k, PI, 0.);
+                c.close_path();
+                let _ = c.fill();
+            }
+        }
+        "mouse" => {
+            frame(rect(-5., -8.8, 10., 17.6), 5.);
+            line(&[(0., -4.8), (0., -2.4)]);
+        }
+        "trackpad" => {
+            frame(rect(-8.8, -7., 17.6, 14.), 2.6);
+            line(&[(-8., 3.2), (8., 3.2)]);
+        }
+        "printer" => {
+            line(&[(-4.6, -4.4), (-4.6, -8.4), (4.6, -8.4), (4.6, -4.4)]);
+            block(rect(-9., -4.2, 18., 8.4), 2.);
+            block(rect(-5., 2.6, 10., 6.2), 1.);
+        }
+        "bolt" => {
+            for (i, p) in [(2.6, -9.6), (-6., 1.4), (-0.6, 1.4), (-2.6, 9.6), (6., -1.8), (0.6, -1.8)].iter().enumerate() {
+                if i == 0 { c.move_to(p.0, p.1) } else { c.line_to(p.0, p.1) }
+            }
+            c.close_path();
+            let _ = c.fill();
+        }
+        "disk" => {
+            frame(rect(-9., -1., 18., 7.6), 2.4);
+            line(&[(-8.4, 0.), (-5.4, -6.6), (5.4, -6.6), (8.4, 0.)]);
+            dot(5.4, 2.8, 1.1);
+        }
+        "calendar" => {
+            frame(rect(-8., -7., 16., 15.), 2.6);
+            block(rect(-8., -7., 16., 4.6), 2.);
+            for (x, y) in [(-3.8, 1.2), (0., 1.2), (3.8, 1.2), (-3.8, 4.8), (0., 4.8)] {
+                dot(x, y, 1.);
+            }
+        }
+        "list" => {
+            for y in [-5., 0., 5.] {
+                dot(-7.4, y, 1.2);
+                line(&[(-3.6, y), (8., y)]);
+            }
+        }
+        "fi-menubar-dock-rectangle" => {
+            frame(rect(-9.5, -7.5, 19., 15.), 2.6);
+            block(rect(-6., 2.6, 12., 2.8), 1.);
+        }
+        "fi-internaldrive" | "fi-externaldrive" => {
+            frame(rect(-9.5, -5., 19., 10.), 2.6);
+            dot(5.4, 0., 1.2);
+        }
+        "fi-house" => {
+            line(&[(-9.4, 0.), (0., -8.4), (9.4, 0.)]);
+            line(&[(-6.4, -1.), (-6.4, 7.6), (6.4, 7.6), (6.4, -1.)]);
+        }
+        "fi-document" => {
+            line(&[(1.6, -8.8), (-6., -8.8), (-6., 8.8), (6., 8.8), (6., -4.4), (1.6, -8.8), (1.6, -4.4), (6., -4.4)]);
+        }
+        "fi-arrow-down-circle" => {
+            c.arc(0., 0., 8.6, 0., TAU);
+            let _ = c.stroke();
+            line(&[(0., -4.4), (0., 4.2)]);
+            line(&[(-3.4, 1.), (0., 4.4), (3.4, 1.)]);
+        }
+        "fi-trash" => {
+            line(&[(-8., -6.), (8., -6.)]);
+            line(&[(-2.6, -8.6), (2.6, -8.6)]);
+            line(&[(-6., -6.), (-5., 8.8), (5., 8.8), (6., -6.)]);
+            line(&[(0., -2.4), (0., 5.2)]);
+        }
+        "fi-xmark-circle-fill" => {
+            c.arc(0., 0., 8.8, 0., TAU);
+            let _ = c.stroke();
+            line(&[(-3., -3.), (3., 3.)]);
+            line(&[(3., -3.), (-3., 3.)]);
+        }
+        "fi-square-grid-2x2" => {
+            for (x, y) in [(-8., -8.), (1.4, -8.), (-8., 1.4), (1.4, 1.4)] {
+                frame(rect(x, y, 6.6, 6.6), 1.6);
+            }
+        }
+        "fi-rectangle-split-3x1" => {
+            frame(rect(-9.6, -7., 19.2, 14.), 2.4);
+            line(&[(-3.2, -6.6), (-3.2, 6.6)]);
+            line(&[(3.2, -6.6), (3.2, 6.6)]);
+        }
+        "fi-list-bullet" => {
+            for y in [-5.6, 0., 5.6] {
+                dot(-8., y, 1.2);
+                line(&[(-4., y), (8.6, y)]);
+            }
+        }
+        "fi-ellipsis" => {
+            for x in [-6.6, 0., 6.6] {
+                dot(x, 0., 1.7);
+            }
+        }
         _ => { // thermometer
             c.arc(0., 5.4, 3.8, -PI / 2. + 0.75, 1.5 * PI - 0.75);
             c.line_to(-2.6, -6.6);
@@ -553,6 +710,8 @@ pub fn menu(c: &Context, name: &'static str, x: f64, y: f64, ink: Rgba) {
         }
         "chevron" => line(&[(-2., -4.2), (2., 0.), (-2., 4.2)]),
         "fi-chevron-backward" => line(&[(2.5, -6.), (-3.5, 0.), (2.5, 6.)]),
+        "fi-chevron-forward" => line(&[(-1.8, -4.), (2.2, 0.), (-1.8, 4.)]),
+        _ if name.starts_with("fi-") => own(c, name, 0., 0., 15., ink),
         "chevron-up" => line(&[(-4.2, 2.), (0., -2.), (4.2, 2.)]),
         "chevron-down" => line(&[(-4.2, -2.), (0., 2.), (4.2, -2.)]),
         "window" => {
@@ -633,8 +792,8 @@ fn draw(c: &Context, s: Symbol, x: f64, y: f64, size: f64, weight: Weight, frame
             done(false);
         }
         Symbol::Moon => {
-            c.arc(0., 0., 8.4, -1.15, 2.72);
-            c.arc_negative(3.9, -4.1, 6.9, 2.3, -0.75);
+            c.arc(0., 0., 8.4, 0.144, 4.519); // the two circles meet at these angles
+            c.arc_negative(3.9, -4.1, 6.9, 3.784, 0.877);
             c.close_path();
             done(true);
         }

@@ -37,6 +37,7 @@ udisks2
 upower
 accountsservice
 pacman-contrib          # checkupdates
+fakeroot                # which it needs and does not ask for
 [import]                # makes our pictures out of Apple's files
 python
 python-pillow

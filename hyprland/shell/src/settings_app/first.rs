@@ -395,7 +395,7 @@ impl First {
         draw::rounded(c, p, 6.);
         c.clip();
         if !controls::image(c, if dark { "settings/appearance_composited_dark" } else { "settings/appearance_composited_light" }, p) {
-            desktop(c, p, dark);
+            super::tiles::desktop(c, p, 6., dark);
         }
         let _ = c.restore();
         draw::rounded(c, p.grown(-0.5), 5.);
@@ -429,21 +429,6 @@ fn set(key: &str, value: serde_json::Value) {
 fn lines(text: &str) -> f64 {
     let Ok(c) = cairo::ImageSurface::create(cairo::Format::A8, 1, 1).and_then(|s| Context::new(&s)) else { return 2. };
     draw::Text::new(&c, text, 17., "", Some(WIDTH), 12).lines()
-}
-/// The picture of light or dark without Apple's: our own small desktop.
-fn desktop(c: &Context, r: Rect, dark: bool) {
-    let (sky, paper, ink) = if dark { ((0.10, 0.16, 0.32, 1.), (0.16, 0.16, 0.17, 1.), (1., 1., 1., 0.25)) } else { ((0.55, 0.75, 0.95, 1.), (0.98, 0.98, 0.98, 1.), (0., 0., 0., 0.2)) };
-    draw::fill(c, r, 0., sky);
-    draw::fill(c, rect(r.x, r.y, r.w, 8.), 0., (paper.0, paper.1, paper.2, 0.5));
-    let w = rect(r.x + 34., r.y + 26., 126., 84.);
-    draw::fill(c, w, 8., paper);
-    for (i, ink) in [(1., 0.373, 0.341, 1.), (1., 0.741, 0.18, 1.), (0.157, 0.784, 0.251, 1.)].into_iter().enumerate() {
-        draw::circle(c, w.x + 9. + 8. * i as f64, w.y + 9., 2.5, ink);
-    }
-    for i in 0..4 {
-        draw::fill(c, rect(w.x + 9., w.y + 24. + 13. * i as f64, [96., 80., 104., 56.][i], 5.), 2.5, ink);
-    }
-    draw::fill(c, rect(r.x + 47., r.y + 128., 100., 16.), 6., (paper.0, paper.1, paper.2, 0.6));
 }
 /// The pictures over the titles without Apple's, in the same place.
 fn sign(c: &Context, name: &str, r: Rect, ink: draw::Rgba) {

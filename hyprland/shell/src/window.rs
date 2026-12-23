@@ -5,7 +5,8 @@ use calloop::{EventLoop, LoopHandle, RegistrationToken, channel, timer::{Timeout
 use calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
-    delegate_compositor, delegate_output, delegate_pointer, delegate_registry, delegate_seat, delegate_shm, delegate_xdg_shell, delegate_xdg_window,
+    data_device_manager::{DataDeviceManagerState, WritePipe, data_device::{DataDevice, DataDeviceHandler}, data_offer::{DataOfferHandler, DragOffer}, data_source::{DataSourceHandler, DragSource}},
+    delegate_compositor, delegate_data_device, delegate_output, delegate_pointer, delegate_registry, delegate_seat, delegate_shm, delegate_xdg_shell, delegate_xdg_window,
     output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
@@ -13,11 +14,12 @@ use smithay_client_toolkit::{
     shell::{WaylandSurface, xdg::{XdgShell, XdgSurface, window::{Window, WindowConfigure, WindowDecorations, WindowHandler}}},
     shm::{Shm, ShmHandler, slot::SlotPool},
 };
-use std::{error::Error, fs::File, io::Write, os::unix::fs::FileExt, process::{Command, Stdio}, time::{Duration, Instant}};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use std::{error::Error, fs::File, io::{Read, Write}, os::{fd::OwnedFd, unix::fs::FileExt}, process::{Command, Stdio}, time::{Duration, Instant}};
 use wayland_client::{
-    Connection, Dispatch, QueueHandle, WEnum, delegate_noop,
+    Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop,
     globals::registry_queue_init,
-    protocol::{wl_keyboard::{self, WlKeyboard}, wl_output::{self, WlOutput}, wl_pointer::WlPointer, wl_seat::WlSeat, wl_shm, wl_surface::WlSurface},
+    protocol::{wl_data_device::WlDataDevice, wl_data_device_manager::DndAction, wl_data_source::WlDataSource, wl_keyboard::{self, WlKeyboard}, wl_output::{self, WlOutput}, wl_pointer::WlPointer, wl_seat::WlSeat, wl_shm, wl_surface::WlSurface},
 };
 pub use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
 use wayland_protocols_plasma::appmenu::client::{org_kde_kwin_appmenu::OrgKdeKwinAppmenu, org_kde_kwin_appmenu_manager::OrgKdeKwinAppmenuManager};
@@ -55,6 +57,15 @@ pub enum Event<M> {
     #[allow(dead_code)]
     Size(Option<(f64, f64)>, bool),
     Paste(String),
+    /// Something is dragged over the window, in the form named, or no longer. The answer is `Wish::take`.
+    #[allow(dead_code)] // for windows that `accept`
+    Over(Option<((f64, f64), String)>),
+    /// It was let go here: its form, what is in it, and whether it moves.
+    #[allow(dead_code)]
+    Dropped((f64, f64), String, Vec<u8>, bool),
+    /// What we gave out with `Wish::carry` is no longer in the hand.
+    #[allow(dead_code)]
+    Carried,
     /// Light or dark, the accent, or another setting.
     Look(Look),
     Close,
@@ -68,6 +79,21 @@ pub struct Pressed {
     pub plain: Key,
     /// 1 Shift, 4 Control, 8 Alt, 64 Meta.
     pub down: u32,
+}
+
+/// Something to drag out of the window.
+pub struct Carry {
+    /// Each form and what it holds.
+    pub forms: Vec<(String, Vec<u8>)>,
+    /// The picture in the hand: its size, where the pointer is in it, and how it is drawn.
+    #[allow(clippy::type_complexity)]
+    pub picture: ((f64, f64), (f64, f64), Box<dyn FnMut(&cairo::Context)>),
+}
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Take {
+    Copy,
+    Move,
 }
 
 /// What the program wants done after an event.
@@ -86,6 +112,10 @@ pub struct Wish {
     /// The pointer pulls this edge from now on.
     pub resize: Option<ResizeEdge>,
     pub title: Option<String>,
+    /// The pointer has this from now on. No `Release` follows.
+    pub carry: Option<Carry>,
+    /// The answer to `Over`: what happens if it is let go now.
+    pub take: Option<Take>,
 }
 
 pub trait App: 'static {
@@ -108,9 +138,27 @@ pub trait App: 'static {
     fn records(&self) -> bool {
         false
     }
+    /// Forms of things that can be dropped on it, the best one first.
+    fn accepts(&self, offered: &[String]) -> Option<String> {
+        let _ = offered;
+        None
+    }
     /// Draws everything; the time until it has to be drawn again without an event.
     fn paint(&mut self, c: &cairo::Context, active: bool) -> Option<Duration>;
     fn event(&mut self, event: Event<Self::Message>, wish: &mut Wish);
+}
+
+struct Carried {
+    source: DragSource,
+    forms: Vec<(String, std::sync::Arc<Vec<u8>>)>,
+    _picture: WlSurface,
+}
+struct Dropped {
+    offer: DragOffer,
+    at: (f64, f64),
+    form: String,
+    data: Option<Vec<u8>>,
+    moves: bool,
 }
 
 struct Host<A: App> {
@@ -132,6 +180,12 @@ struct Host<A: App> {
     dirty: bool,
     waiting: bool,
     timer: Option<RegistrationToken>,
+    compositor: CompositorState,
+    data: Option<(DataDeviceManagerState, Option<DataDevice>)>,
+    carried: Option<Carried>,
+    /// What is over the window: its form, and our last answer.
+    over: Option<(String, Option<Take>)>,
+    dropped: channel::Sender<Dropped>,
     seat: Option<WlSeat>,
     keyboard: Option<WlKeyboard>,
     pointer: Option<(WlPointer, Option<WpCursorShapeDeviceV1>)>,
@@ -179,6 +233,7 @@ pub fn run<A: App>(id: &str, title: &str, make: impl FnOnce(Look, channel::Sende
     }
     window.commit();
     let (pasted, paste) = channel::channel();
+    let (dropped, drops) = channel::channel::<Dropped>();
     let mut host = Host {
         app,
         registry: RegistryState::new(&globals),
@@ -198,6 +253,11 @@ pub fn run<A: App>(id: &str, title: &str, make: impl FnOnce(Look, channel::Sende
         dirty: true,
         waiting: false,
         timer: None,
+        compositor,
+        data: DataDeviceManagerState::bind(&globals, &q).ok().map(|m| (m, None)),
+        carried: None,
+        over: None,
+        dropped,
         seat: None,
         keyboard: None,
         pointer: None,
@@ -222,6 +282,15 @@ pub fn run<A: App>(id: &str, title: &str, make: impl FnOnce(Look, channel::Sende
     event_loop.handle().insert_source(paste, |event, _, host: &mut Host<A>| {
         if let channel::Event::Msg(m) = event {
             host.tell(Event::Paste(m));
+        }
+    })?;
+    event_loop.handle().insert_source(drops, |event, _, host: &mut Host<A>| {
+        if let channel::Event::Msg(d) = event {
+            if let Some(data) = d.data {
+                d.offer.finish();
+                host.tell(Event::Dropped(d.at, d.form, data, d.moves));
+            }
+            d.offer.destroy();
         }
     })?;
     // Light or dark can be changed in Hyprland itself, the accent in Settings
@@ -291,6 +360,9 @@ impl<A: App> Host<A> {
         if let (Some(edge), Some(seat)) = (wish.resize, &self.seat) {
             self.window.resize(seat, self.pressed, edge);
         }
+        if let Some(carry) = wish.carry {
+            self.carry(carry);
+        }
         if let Some(title) = wish.title {
             self.window.set_title(title);
         }
@@ -312,6 +384,62 @@ impl<A: App> Host<A> {
                 (false, true) => now.take().into_iter().for_each(|i| i.destroy()),
                 _ => {}
             }
+        }
+    }
+
+    fn carry(&mut self, carry: Carry) {
+        let (Some((manager, Some(device))), Some(seat)) = (&self.data, &self.seat) else { return self.tell(Event::Carried) };
+        let _ = seat;
+        // The files are never ours to remove afterwards: whoever takes them as a move moves them
+        let source = manager.create_drag_and_drop_source(&self.queue, carry.forms.iter().map(|f| f.0.clone()), DndAction::Copy | DndAction::Move);
+        let surface = self.compositor.create_surface(&self.queue);
+        source.start_drag(device, self.window.wl_surface(), Some(&surface), self.pressed);
+        let ((w, h), (x, y), mut draw) = carry.picture;
+        let scale = self.scale.ceil();
+        let shown = (|| -> Result<(), Box<dyn Error>> {
+            let mut image = crate::draw::canvas(w.ceil(), h.ceil(), scale)?;
+            draw(&cairo::Context::new(&image)?);
+            let (pw, ph) = (image.width(), image.height());
+            let (buffer, canvas) = self.pool.create_buffer(pw, ph, image.stride(), wl_shm::Format::Argb8888)?;
+            let pixels = image.data()?;
+            canvas[..pixels.len()].copy_from_slice(&pixels);
+            surface.set_buffer_scale(scale as i32);
+            surface.damage_buffer(0, 0, pw, ph);
+            buffer.attach_to(&surface)?;
+            if surface.version() >= 5 {
+                surface.offset(-x.round() as i32, -y.round() as i32); // after the buffer, whose place would undo it
+            }
+            surface.commit();
+            Ok(())
+        })();
+        if let Err(e) = shown {
+            eprintln!("the picture of what is dragged: {e}");
+        }
+        self.carried = Some(Carried { source, forms: carry.forms.into_iter().map(|(n, d)| (n, d.into())).collect(), _picture: surface });
+    }
+    /// Asks the program what it would do with what is over it, and tells the compositor.
+    fn hover(&mut self, device: &WlDataDevice, at: (f64, f64), new: bool) {
+        let Some((_, Some(d))) = &self.data else { return };
+        let Some(offer) = d.data().drag_offer().filter(|_| d.inner() == device) else { return };
+        if new {
+            self.over = offer.with_mime_types(|kinds| self.app.accepts(kinds)).map(|k| (k, None));
+        }
+        let Some((kind, last)) = self.over.clone() else {
+            return offer.accept_mime_type(offer.serial, None);
+        };
+        let mut wish = Wish::default();
+        self.app.event(Event::Over(Some((at, kind.clone()))), &mut wish);
+        self.dirty |= wish.redraw;
+        if new || wish.take != last {
+            offer.accept_mime_type(offer.serial, wish.take.map(|_| kind.clone()));
+            let action = match wish.take {
+                None => DndAction::empty(),
+                Some(Take::Copy) => DndAction::Copy,
+                Some(Take::Move) => DndAction::Move,
+            };
+            // What only gives copies is copied
+            offer.set_actions(if wish.take.is_some() { action | DndAction::Copy } else { action }, action);
+            self.over = Some((kind, wish.take));
         }
     }
 
@@ -488,6 +616,9 @@ impl<A: App> SeatHandler for Host<A> {
             let shape = self.shapes.as_ref().map(|s| s.get_shape_device(&pointer, q));
             self.pointer = Some((pointer, shape));
         }
+        if let Some((manager, device @ None)) = &mut self.data {
+            *device = Some(manager.get_data_device(q, &seat));
+        }
         self.seat = Some(seat);
     }
     fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlSeat, capability: Capability) {
@@ -520,6 +651,94 @@ impl<A: App> ProvidesRegistryState for Host<A> {
     }
     registry_handlers![OutputState, SeatState];
 }
+/// Someone who doesn't read must not stop the others, nor keep a thread for ever.
+pub fn give(to: OwnedFd, data: std::sync::Arc<Vec<u8>>) {
+    std::thread::spawn(move || {
+        let mut to = File::from(to);
+        for part in data.chunks(4096) {
+            let wait = Timespec { tv_sec: 10, tv_nsec: 0 };
+            if poll(&mut [PollFd::new(&to, PollFlags::OUT)], Some(&wait)).unwrap_or(0) == 0 || to.write_all(part).is_err() {
+                return;
+            }
+        }
+    });
+}
+/// Everything another program writes, if it does so within ten seconds each time and it isn't more than a list of files can be.
+fn taken(mut from: File) -> Option<Vec<u8>> {
+    let (mut all, mut part) = (vec![], [0; 4096]);
+    loop {
+        let wait = Timespec { tv_sec: 10, tv_nsec: 0 };
+        if poll(&mut [PollFd::new(&from, PollFlags::IN)], Some(&wait)).unwrap_or(0) == 0 || all.len() > 64 << 20 {
+            return None;
+        }
+        match from.read(&mut part).ok()? {
+            0 => return Some(all),
+            n => all.extend_from_slice(&part[..n]),
+        }
+    }
+}
+
+impl<A: App> DataDeviceHandler for Host<A> {
+    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, device: &WlDataDevice, x: f64, y: f64, _: &WlSurface) {
+        self.hover(device, (x, y), true);
+    }
+    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, device: &WlDataDevice, x: f64, y: f64) {
+        self.hover(device, (x, y), false);
+    }
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {
+        if self.over.take().is_some() {
+            self.tell(Event::Over(None));
+        }
+    }
+    fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+    fn drop_performed(&mut self, connection: &Connection, _: &QueueHandle<Self>, device: &WlDataDevice) {
+        let offer = self.data.as_ref().and_then(|d| d.1.as_ref()).filter(|d| d.inner() == device).and_then(|d| d.data().drag_offer());
+        let (Some(offer), Some((form, take))) = (offer, self.over.take()) else { return };
+        self.tell(Event::Over(None));
+        // The library loses a choice that comes before the way in, as Hyprland's does. Then it is the one we asked for
+        let moves = if offer.selected_action.is_empty() { take == Some(Take::Move) } else { offer.selected_action == DndAction::Move };
+        if take.is_none() {
+            return offer.destroy();
+        }
+        let Ok(pipe) = offer.receive(form.clone()) else { return offer.destroy() };
+        let _ = connection.flush(); // the other program gets its end only now
+        let (to, at) = (self.dropped.clone(), (offer.x, offer.y));
+        std::thread::spawn(move || {
+            let data = taken(File::from(OwnedFd::from(pipe)));
+            let _ = to.send(Dropped { offer, at, form, data, moves });
+        });
+    }
+}
+impl<A: App> DataOfferHandler for Host<A> {
+    fn source_actions(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &mut DragOffer, _: DndAction) {}
+    fn selected_action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &mut DragOffer, _: DndAction) {}
+}
+impl<A: App> Host<A> {
+    fn let_go(&mut self, source: &WlDataSource) {
+        if self.carried.as_ref().is_some_and(|c| c.source.inner() == source) {
+            self.carried = None;
+            self.tell(Event::Carried);
+        }
+    }
+}
+impl<A: App> DataSourceHandler for Host<A> {
+    fn accept_mime(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource, _: Option<String>) {}
+    fn send_request(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource, form: String, to: WritePipe) {
+        let data = self.carried.as_ref().filter(|c| c.source.inner() == source).and_then(|c| c.forms.iter().find(|f| f.0 == form));
+        if let Some((_, data)) = data {
+            give(to.into(), data.clone());
+        }
+    }
+    fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource) {
+        self.let_go(source);
+    }
+    fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
+    fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource) {
+        self.let_go(source);
+    }
+    fn action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource, _: DndAction) {}
+}
+
 delegate_noop!(@<A: App> Host<A>: OrgKdeKwinAppmenuManager);
 delegate_noop!(@<A: App> Host<A>: OrgKdeKwinAppmenu);
 delegate_noop!(@<A: App> Host<A>: WpFractionalScaleManagerV1);
@@ -528,6 +747,7 @@ delegate_noop!(@<A: App> Host<A>: ignore ZwpKeyboardShortcutsInhibitorV1);
 delegate_noop!(@<A: App> Host<A>: WpViewporter);
 delegate_noop!(@<A: App> Host<A>: WpViewport);
 delegate_compositor!(@<A: App> Host<A>);
+delegate_data_device!(@<A: App> Host<A>);
 delegate_output!(@<A: App> Host<A>);
 delegate_pointer!(@<A: App> Host<A>);
 delegate_registry!(@<A: App> Host<A>);

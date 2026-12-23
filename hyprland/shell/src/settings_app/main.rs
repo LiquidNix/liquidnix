@@ -51,6 +51,7 @@ mod general;
 mod screens;
 mod panes;
 mod system;
+mod tiles;
 mod view;
 
 use panes::Act;
@@ -432,7 +433,7 @@ impl App for Settings {
                 self.view.paste(&text);
                 None
             }
-            Event::Menu(_) | Event::Held(_) | Event::Sideways(..) | Event::Size(..) => {
+            Event::Menu(_) | Event::Held(_) | Event::Sideways(..) | Event::Size(..) | Event::Over(_) | Event::Dropped(..) | Event::Carried => {
                 wish.redraw = false;
                 None
             }

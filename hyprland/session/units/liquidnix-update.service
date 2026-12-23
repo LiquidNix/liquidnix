@@ -1,0 +1,8 @@
+[Unit]
+Description=LiquidNix: looks for a newer version, and says so once
+PartOf=liquidnix-session.target
+After=liquidnix-session.target
+
+[Service]
+ExecStart=/usr/bin/liquidnix check --session
+Slice=background.slice

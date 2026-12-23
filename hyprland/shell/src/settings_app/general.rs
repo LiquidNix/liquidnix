@@ -284,6 +284,15 @@ pub fn bytes(n: u64) -> String {
 
 // ---- Software Update ----
 
+/// The LiquidNix on this computer and the newest one, if they could be told. None: it isn't installed as a package.
+pub fn ours() -> Option<(String, Option<String>)> {
+    let out = Command::new("liquidnix").arg("versions").output().ok().filter(|o| o.status.success())?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let mut w = text.split_whitespace().map(String::from);
+    let have = w.next()?;
+    Some((have, w.next()))
+}
+
 /// Name, old and new version of each. An error: what went wrong.
 pub fn updates() -> Result<Vec<(String, String, String)>, String> {
     // It looks in a copy of the lists, so nothing of the system changes

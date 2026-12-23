@@ -1,0 +1,9 @@
+[Unit]
+Description=LiquidNix: looks for a newer version every day
+PartOf=liquidnix-session.target
+After=liquidnix-session.target
+
+[Timer]
+OnActiveSec=5min
+OnUnitActiveSec=1d
+RandomizedDelaySec=5min

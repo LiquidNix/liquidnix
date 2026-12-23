@@ -14,11 +14,11 @@ git clone https://github.com/LiquidNix/liquidnix
 
 Or without git: `curl -fsSL https://raw.githubusercontent.com/LiquidNix/liquidnix/main/install.sh | bash`
 
-The script fetches the release and checks its checksum before it starts anything. Run it as your own user; it asks for the `sudo` password itself. To see what it would do without changing anything, add `--dry-run`.
+The script looks up the newest version, which is the highest tag of this repository, and fetches it from GitHub. Run it as your own user; it asks for the `sudo` password itself. To see what it would do without changing anything, add `--dry-run`.
 
 **It updates your whole system** (`pacman -Syu`), because Arch doesn't support installing new packages into an old system. If you make snapshots, make one first.
 
-It asks about the login screen, and keeps yours unless you say otherwise. After a restart, choose **LiquidNix** in the login screen's list of desktops.
+It asks about the login screen, and keeps yours unless you say otherwise. It also offers to fetch [Apple's icons, font and symbols](apple-files.md): that's the first answer, and what makes it look like macOS. After a restart, choose **LiquidNix** in the login screen's list of desktops.
 
 ## Next to Hyprland, HyDE, Noctalia and others
 
@@ -36,14 +36,21 @@ Most things are in LiquidNix Settings (the logo in the menu bar, then System Set
 
 ## Updating
 
-In the folder you cloned:
-
 ```sh
-git pull
-./install.sh
+liquidnix update
 ```
 
-With a release file of your own: `liquidnix update --from FILE.tar.gz`.
+It looks for the newest version, says what it's going to do and asks. If you're on the newest already, it does nothing. Your whole system is updated with it (`pacman -Syu`), as when you installed. Log out and in afterwards.
+
+LiquidNix looks for a new version once a day and tells you with a notification. Nothing is fetched before you say so. You can switch that off in LiquidNix Settings → General → Software Update, which also has a button to update.
+
+**From 0.1.0**, which can't do this yet, run the installer once more. It notices that LiquidNix is there and updates it:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/LiquidNix/liquidnix/main/install.sh | bash
+```
+
+A certain version: `LIQUIDNIX_VERSION=0.1.1 ./install.sh`. A file of your own: `liquidnix update --from FILE.tar.gz`.
 
 After an update of Hyprland the glass has to be built again. The session does that by itself at the next login and runs without glass until it's done.
 

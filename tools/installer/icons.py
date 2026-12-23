@@ -48,7 +48,9 @@ class Icon:
 def shape(svg):
     """The drawing with every shape plain white, as Apple makes it for a layer with a colour of its own and for the distances (IconRendering 0x7ffc1891af70)."""
     root=ET.fromstring(re.sub(rb'<!DOCTYPE[^\[>]*(\[.*?\]\s*)?>',b'',svg,flags=re.S))
+    cut={id(e) for m in root.iter() if str(m.tag).endswith('}mask') for e in m.iter()} # what is cut out stays so
     for e in root.iter():
+        if id(e) in cut: continue
         t=str(e.tag).split('}')[-1]; st=dict((a.strip(),b.strip()) for a,b in (x.split(':',1) for x in e.get('style','').split(';') if ':' in x)); own=lambda n:st.get(n,e.get(n))
         if t=='g' and float(own('opacity') or 0)>0: st['opacity']='1'
         elif t in('path','rect','circle','ellipse','line','polyline','polygon'):

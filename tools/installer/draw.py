@@ -93,7 +93,8 @@ def window_buttons(files, out):
                 pdf(r.data[r.data.find(b'%PDF'):], 448, tmp).save(f"{tmp}/glyph-{r.facet.split('/')[1]}.png")
         for name in buttons.GLYPH:
             for state in 'idle', 'hovered', 'pressed', 'inactive', 'disabled':
-                for look in 'light', 'dark': buttons.straight(buttons.button(Path(tmp), name, state, look, 8), 8).save(out / f'{name}-{state}-{look}@8x.png')
+                for look in 'light', 'dark':
+                    for scale in 1, 8: buttons.straight(buttons.button(Path(tmp), name, state, look, scale), scale).save(out / f'{name}-{state}-{look}@{scale}x.png')
 
 
 # ---- symbols: docs/apple-files.md ----
@@ -260,8 +261,46 @@ def capture(files, out):
         for n, end in (1, ''), (2, '@2x'): pdf(find(files, 'screenshotwindow/cursor.pdf').read_bytes(), 28 * n, tmp).save(out / f'screenshotwindow{end}.png')
 
 
+# The coloured icons of the sidebar and of rows, as IconFoundation makes them (docs/icons.md, "A symbol on a tile"): name, symbol, colour of the tile, and the symbol's place in 20 points.
+# Spotlight's is an icon of its own on the Mac. This one is made like the others
+TILES = '''appearance appearance.darkmode black 2 2 16 16|dock menubar.dock.rectangle black 2.5 4 15 12|bar switch.2 gray 3 3 14 13.5|lock lock.dots.fill black 3 2.5 14 15
+mouse magicmouse.fill gray 5.5 2 9 16|trackpad rectangle.and.hand.point.up.left.fill gray 3 2.5 17 15.5|keyboard keyboard.fill gray 1.5 4.5 17 11|wallpaper apple.photos cyan 1.5 1.5 17 17
+sound speaker.wave.3.fill pink 1.5 4 17 12|notifications bell.badge.fill red 3 1.5 14 16|accessibility accessibility blue 2 2 16 16|displays sun.max.fill blue 2 2 16 16
+general gear gray 1.5 1.5 17 17|about desktopcomputer gray 2.5 3.5 15 13|wifi wifi blue 1.5 4 17 12|bluetooth bluetooth blue 5 2.5 9.5 15
+network network blue 2 2 16 16|focus moon.fill indigo 3.5 3 13.5 13.5|users person.2.fill blue 1.5 4 18 12.5|printers printer.fill gray 1.5 3 17 15
+updates gear.badge gray 2 1 16 17|storage externaldrive.fill gray 2 4 16 12|login list.bullet gray 3 4.5 14 10.5|language globe blue 2.5 2.5 15 15
+date calendar.badge.clock blue 3 3.5 16.5 14.5|battery battery.100percent green 2 6 17 8|energy bolt.fill green 5 2 10 15.5|ethernet ethernet gray 1.5 5 17 10
+vpn network.connected.to.line.below blue 3.5 1.5 13 17|user-group person.2.fill gray 1.5 4 18 12.5|firewall firewall.fill orange 4 3 12 14.5|spotlight magnifyingglass blue 2.5 2.5 15 15'''
+TILE_COLOURS = {'gray': ((.5569, .5569, .5765), (.5961, .5961, .6157)), 'blue': ((0, .5333, 1), (0, .5686, 1)), 'black': ((0, 0, 0), (0, 0, 0)), 'red': ((1, .2196, .2353), (1, .2588, .2706)), 'pink': ((1, .1765, .3333), (1, .2157, .3725)),
+    'green': ((.2039, .7804, .3490), (.1882, .8196, .3451)), 'orange': ((1, .5529, .1569), (1, .5725, .1882)), 'indigo': ((.3804, .3333, .9608), (.4275, .4863, 1)), 'cyan': ((0, .7529, .9098), (.2353, .8275, .9961))}
+def tile(outline, colour, place, look, size, out):
+    """The stack that -[IFSymbol _iconStackForGraphicSymbolDescriptor:] hands to the renderer: a colour, and the symbol in one group of glass."""
+    f = lambda *v: ' '.join('%g' % x for x in v); k = 1024 / 20; points = 13.0617; own = (*TILE_COLOURS[colour][look == 'dark'], 1)
+    w, h, x, y = sf.box(outline, points); picture = sf.svg(outline, k * points / 13, round(w * k), round(h * k), x * k, y * k).encode()
+    first, a, second, b = recipe.automatic(own); white = (1, 1, 1, 1)
+    # Dark icons: the dark tile, and the symbol takes the colour. Black has none to give
+    if look == 'dark': back, ink = ((.192,) * 3 + (1,), (.078,) * 3 + (1,), 0, 1), (white, white, 0, 1) if colour == 'black' else (first, second, a, b)
+    else: back, ink = (first, second, a, b), (white, white, 0, 1)
+    with tempfile.TemporaryDirectory() as tmp:
+        Path(tmp, '0').write_bytes(picture); Path(tmp, '0.shape').write_bytes(recipe.shape(picture))
+        job = '\n'.join([str(out), f'{size} {recipe.INSET:g} {int(look == "dark")} 0', f'bg {f(*back[0], *back[1], .1 + .8 * back[2], .1 + .8 * back[3])}', 'group 1 0 0 1 .1 3 .2 0 1',
+            f'svg {tmp}/0 {f((place[0] + place[2] / 2 - w / 2) * k, (place[1] + place[3] / 2 - h / 2) * k, w * k, h * k)} 0 1 1 1', f(*ink[0], *ink[1], 0, ink[2], 0, ink[3]), 'end', ''])
+        subprocess.run([os.environ.get('ICON', str(HERE / 'icon'))], input=job, text=True, check=True)
+def tiles(files, out):
+    known = {}
+    for b in 'CoreGlyphs', 'CoreGlyphsPrivate':
+        for n, s in sf.outlines(car.Car(find(files, f'{b}.bundle/Contents/Resources/Assets.car'))).items(): known.setdefault(n, s)
+    (out / 'dark').mkdir(exist_ok=True); jobs = []
+    for name, symbol, colour, *place in rows(TILES):
+        g = sf.blend(known[symbol], 'regular', 2)
+        for look, to in ('light', out), ('dark', out / 'dark'):
+            jobs += [(g, colour, [float(p) for p in place], look, 40, to / f'{name}@2x.png'), (g, colour, [float(p) for p in place], look, 20, to / f'{name}.png')]
+    many(lambda j: tile(*j), jobs)
+
+
 # ---- the settings window ----
 def settings(files, out):
+    tiles(files, out)
     def take(bundle, names, looks):
         c = car.Car(find(files, f'{bundle}/Contents/Resources/Assets.car')); all_ = [r for r in c.renditions() if r.facet in names and r.key.get('direction', 0) != 4 and r.key.get('gamut', 0) == 0]
         for name in names:

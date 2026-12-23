@@ -7,6 +7,8 @@ pub enum Job {
     /// What is on the clipboard comes to this folder.
     Paste(PathBuf, bool),
     Copy(Vec<PathBuf>),
+    /// Let go on this folder, and whether they move.
+    Bring(Vec<PathBuf>, PathBuf, bool),
     Trash(Vec<PathBuf>),
     PutBack(Vec<PathBuf>),
     NewFolder(PathBuf, Vec<PathBuf>),
@@ -157,6 +159,15 @@ fn run(job: Job, bin: &Bin, stop: &AtomicBool, say: &dyn Fn(Say) -> bool) {
                 clipboard::clear();
             }
             done
+        }
+        Job::Bring(mut items, dir, moving) => {
+            // What is in the folder already stays there, and so does the folder itself
+            items.retain(|i| i != &dir && !(moving && i.parent() == Some(&dir)));
+            if items.is_empty() {
+                return;
+            }
+            let title = format!("{} {} to “{}”", if moving { "Moving" } else { "Copying" }, count(items.len()), name(&dir));
+            bin.bring(&items, &dir, moving, &mut watcher(title, &items, true))
         }
         Job::Trash(items) => bin.trash(&items),
         Job::PutBack(items) => bin.put_back(&items),

@@ -99,11 +99,14 @@ void main() {
     } else if (uWhat == 2) {
         vec2 q = (p - uRect.xy) / uRect.zw;
         if (uCell.z > 0) {
+            if (any(lessThan(q, vec2(0.))) || any(greaterThan(q, vec2(1.)))) discard;
             vec2 uv = (vec2(uCell.xy) + q * vec2(uCell.zw)) / vec2(textureSize(uPicture, 0));
             color = texture(uPicture, uv) * uAlpha;
         } else {
             float r = uRect.z * .5, d = r - distance(p, uRect.xy + r);
-            float disc = clamp(d + .5, 0., 1.), ring = .65 * (clamp(d - .25 * uScale + .5, 0., 1.) - clamp(d - .75 * uScale + .5, 0., 1.));
+            // QuartzCore's own softening of an edge: sat(.5 - d / fwidth(d)), wider where the edge is slanted, which is what looks round
+            float f = max(fwidth(d), 1e-4);
+            float disc = clamp(d / f + .5, 0., 1.), ring = .65 * (clamp((d - .25 * uScale) / f + .5, 0., 1.) - clamp((d - .75 * uScale) / f + .5, 0., 1.));
             vec3 c = uBlend.x == 0. ? mix(uBack, uColor.rgb, disc) : uBlend.x > 0. ? uBack + disc * uColor.rgb : uBack - disc * (1. - uColor.rgb);
             c += uBlend.y > 0. ? ring * uColor.rgb : ring * (uColor.rgb - 1.);
             color = vec4(clamp(c, 0., 1.), 1) * uAlpha;
@@ -265,18 +268,21 @@ void main() {
             glUniform1i(at("uWhat"), 2);
             glUniform3f(at("uBack"), c.bar[0], c.bar[1], c.bar[2]);
             for (int i = 0; i < 3; i++) {
-                const CBox where = {box.x + (FIRST + i * PITCH) * s, box.y + TOP * s, BUTTON * s, BUTTON * s};
+                // With a scale like 1.25 its middle goes to a whole or a half pixel, or the two sides would not look the same
+                const auto snap  = [s](double from) { return std::round((from + BUTTON * s / 2) * 2) / 2 - BUTTON * s / 2; };
+                const CBox where = {snap(box.x + (FIRST + i * PITCH) * s), snap(box.y + TOP * s), BUTTON * s, BUTTON * s};
                 const int  row   = i == ZOOM ? (m_data.option ? P_ZOOM : m_data.floating ? P_ENTER : P_EXIT) : i;
                 const int  inner = BUTTON * atlas.size;
                 glUniform4f(at("uRect"), where.x, where.y, where.w, where.h);
                 // Apple's pictures, where they are, for the symbols. An inactive button has none, and takes on the colour of the bar.
-                const bool still = m_data.buttons[i] == INACTIVE;
-                glUniform4i(at("uCell"), m_data.buttons[i] * atlas.cell + atlas.margin, row * atlas.cell + atlas.margin, atlas.complete && !still ? inner : 0, inner);
+                // Without a symbol the disc is computed here, at every scale as CoreAnimation would.
+                const bool still = m_data.buttons[i] == INACTIVE, plain = still || m_data.buttons[i] == IDLE;
+                glUniform4i(at("uCell"), m_data.buttons[i] * atlas.cell + atlas.margin, row * atlas.cell + atlas.margin, atlas.complete && !plain ? inner : 0, inner);
                 const float grey = g_dark ? .1373F : .8627F;
                 f4("uColor", still ? Rgba{grey, grey, grey, 1} : Rgba{DISC[i][0], DISC[i][1], DISC[i][2], 1});
                 glUniform2f(at("uBlend"), !still ? 0 : g_dark ? 1 : -1, still && g_dark ? 1 : -1);
                 if (where.x + where.w < box.x + box.w)
-                    fill(where);
+                    fill({std::floor(where.x) - 1, std::floor(where.y) - 1, std::ceil(where.w) + 3, std::ceil(where.h) + 3}); // whole pixels: a part of one would be cut off
             }
 
             if (const int space = box.w - (TITLE_X + 10) * s; space > 8 && !m_data.title.empty()) {

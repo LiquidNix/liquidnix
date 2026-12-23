@@ -19,7 +19,7 @@ pub const PANES: &[&[Pane]] = &[
 ];
 
 /// Pages inside another one, with the one they are in. Those of General are in the order of GeneralSettings.appex.
-const INNER: &[(&str, Pane)] = &[
+pub const INNER: &[(&str, Pane)] = &[
     ("general", Pane { id: "about", title: "About" }),
     ("general", Pane { id: "updates", title: "Software Update" }),
     ("general", Pane { id: "storage", title: "Storage" }),
@@ -583,6 +583,28 @@ fn battery(now: &System) -> Vec<Section> {
 
 /// SoftwareUpdateSettings.appex.
 fn updates(now: &System) -> Vec<Section> {
+    let mut all: Vec<Section> = vec![];
+    if let Some((have, new)) = &now.ours {
+        let text = match new {
+            // By their numbers: 0.10.0 comes after 0.9.0
+            Some(n) if numbers(n) > numbers(have) => format!("Version {n} is available"),
+            Some(_) => "Up to date".into(),
+            None => "Unable to check for a newer version".into(),
+        };
+        let mut rows = vec![Row { icon: Some(("settings/updates".into(), 32.)), below: text, ..row(&format!("LiquidNix {have}"), Control::Fact(String::new())) }];
+        rows.push(Row { below: "Once a day. Nothing is installed without you.".into(), ..switch("Tell me about new versions", "updates.check") });
+        all.push(Section { rows, ..Default::default() });
+        if new.as_ref().is_some_and(|n| numbers(n) > numbers(have)) {
+            all.push(Section { rows: vec![row("", Control::Buttons(vec![("Update LiquidNix".into(), Act::Do(Job::Run(crate::apps::UPDATE_OURS.into())))]))], bare: true, ..Default::default() });
+        }
+    }
+    all.extend(system_updates(now));
+    all
+}
+fn numbers(version: &str) -> Vec<u32> {
+    version.split('.').map(|n| n.parse().unwrap_or(0)).collect()
+}
+fn system_updates(now: &System) -> Vec<Section> {
     let named = |c: &super::about::Computer| if c.system.is_empty() { "The system".to_string() } else { c.system.clone() };
     match &now.updates {
         None => told("Checking for updates…", ""),
@@ -1122,7 +1144,7 @@ pub fn bytes(n: u64) -> String {
     format!("{text} {}", ["bytes", "KB", "MB", "GB", "TB", "PB"][i])
 }
 
-/// "nm-applet" stays, "Claude_status_icon_1" is "Claude".
+/// "nm-applet" stays, "Example_status_icon_1" is "Example".
 fn readable(id: &str) -> String {
     id.split("_status_icon").next().unwrap_or(id).replace('_', " ")
 }

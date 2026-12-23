@@ -28,6 +28,7 @@ install -Dm644 "$here/liquidnix.desktop" "$to/usr/share/wayland-sessions/liquidn
 for f in liquidnix-settings liquidnix-about liquidnix-finder liquidnix-welcome; do install -Dm644 "$here/$f.desktop" "$to/usr/share/applications/$f.desktop"; done
 # Folders open in our Finder in our session only, until people choose another program
 install -Dm644 "$here/liquidnix-mimeapps.list" "$to/usr/share/applications/liquidnix-mimeapps.list"
+for f in LiquidNix LiquidNix-dark; do install -Dm644 "$here/themes/$f.css" "$to/usr/share/themes/$f/gtk-3.0/gtk.css"; done
 install -Dm644 "$here/liquidnix-portals.conf" "$to/usr/share/xdg-desktop-portal/liquidnix-portals.conf"
 # The login screen. Only the files: which program asks for the password is decided elsewhere, with a way back
 install -Dm755 "$from/login/liquidnix-greeter" "$to/usr/bin/liquidnix-greeter"

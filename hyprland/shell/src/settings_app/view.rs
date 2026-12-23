@@ -1641,7 +1641,7 @@ fn scaled((r, g, b, a): Rgba, by: f64) -> Rgba {
 }
 
 /// One of macOS's pictures on this computer: the small file fits a scale of 1.
-/// False: Apple's file is not there.
+/// Without Apple's file it is one of ours; false: there is none.
 fn picture(c: &Context, name: &str, small: &str, large: &str, at: Rect) -> bool {
     thread_local!(static FILES: RefCell<HashMap<String, Option<Rc<ImageSurface>>>> = RefCell::default());
     let scale = draw::dense(c);
@@ -1652,7 +1652,13 @@ fn picture(c: &Context, name: &str, small: &str, large: &str, at: Rect) -> bool 
             ImageSurface::create_from_png(&mut std::fs::File::open(path).ok()?).ok().map(Rc::new)
         }).clone()
     });
-    image.inspect(|i| draw::image(c, std::slice::from_ref(&**i), at, 1.)).is_some()
+    match image {
+        Some(i) => {
+            draw::image(c, std::slice::from_ref(&*i), at, 1.);
+            true
+        }
+        None => super::tiles::own(c, name, at),
+    }
 }
 
 /// An outline that the export wrote: 0 the pop-up's chevrons, 1 the sidebar, 2 forward, 3 back.

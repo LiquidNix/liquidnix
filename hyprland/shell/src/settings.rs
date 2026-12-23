@@ -57,6 +57,7 @@ pub const ALL: &[(&str, Kind)] = &[
     ("bar.size", Number(0., 0., 24.)), // 0: HyDE's WAYBAR_SCALE, or the Mac's 13
     ("bar.battery-percent", Switch(false)), // the number beside the battery, in our own menu bar
     ("displays.list", Switch(false)),  // sizes in pixels and percent instead of five pictures
+    ("updates.check", Switch(true)), // read by `liquidnix check --session`
     ("night.on", Switch(false)),
     ("night.warmth", Number(0.5, 0., 1.)), // BlueLightReductionCCTStrength
     ("night.schedule", Choice(&["off", "custom"])),

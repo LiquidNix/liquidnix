@@ -19,9 +19,11 @@ networks='^(NetworkManager|iwd|systemd-networkd|dhcpcd(@.+)?|connman|netctl-auto
 
 apple=$R/var/lib/liquidnix/apple           # Apple's files, as `import` made them: one folder for each time, and a link "current"
 importer=/usr/share/liquidnix/import
+recipe=2                                   # goes up when `import` makes more out of Apple's files than before
 license=https://www.apple.com/legal/sla/docs/macOSTahoe.pdf
+repository=${LIQUIDNIX_REPOSITORY:-https://github.com/LiquidNix/liquidnix}    # every version is a tag there, v0.1.1
 
-session= dry= yes= from= package= login= apps= macos= network= nvidia= user= log=/dev/null
+session= dry= yes= from= package= login= apps= macos= network= nvidia= user= again= log=/dev/null
 
 # ---- talking ----
 bold=$'\e[1m' dim=$'\e[2m' red=$'\e[31m' plain=$'\e[0m'
@@ -239,10 +241,17 @@ choose() {
     fi
     if [[ -z $macos ]]; then
         macos=no
-        [[ -e $apple/current ]] || [[ $(ask "$(apple_question)" second "Download them from Apple now (about 400 MB)" "Not now. Later: liquidnix import") == second ]] || macos=download
+        # --yes doesn't accept a license for anybody
+        [[ ( -e $apple/current && -z $again ) || -n $yes || ! -t 0 ]] || [[ $(ask "$(apple_question)" first "Download them from Apple (about 400 MB)" "Go without them. Later: liquidnix import") == second ]] || macos=download
     fi
 }
+# There is more to make than what is there, or it is 0.1.0, whose question suggested to go without them
+apple_again() {
+    if [[ -e $apple/current ]]; then [[ $(cat "$apple/current/RECIPE" 2> /dev/null || echo 1) -lt $recipe ]]
+    else [[ $(version_now) == 0.1.0 ]]; fi
+}
 apple_question() {
+    [[ -z $again || ! -e $apple/current ]] || echo "LiquidNix makes more out of Apple's files now than when they were fetched here, the icons in Settings for example."
     echo "LiquidNix can look exactly like macOS with Apple's own icons, font, symbols, sounds and wallpaper. They are not part of LiquidNix:"
     echo "this computer takes them out of Apple's macOS installer, straight from Apple's server. They belong to Apple and are under Apple's license,"
     echo "which allows them on Apple's computers only: $license"
@@ -271,6 +280,29 @@ wanted() {
 # What people or their dots have in the home folder for a desktop. We read and write none of it; the sums show that afterwards
 dots=(hypr hyde noctalia quickshell caelestia DankMaterialShell illogical-impulse ml4w niri sway ags eww waybar rofi wofi fuzzel dunst mako swaync kitty alacritty foot ghostty uwsm gtk-3.0 gtk-4.0 qt5ct qt6ct Kvantum kdeglobals mimeapps.list)
 dots_there() { local d; for d in "${dots[@]}"; do [[ ! -e ${XDG_CONFIG_HOME:-$HOME/.config}/$d ]] || printf '%s\n' "$d"; done; }
+# Colours that another setup wrote for apps, for one look only. Programs put them above every theme, so light and dark can't change these apps
+own_colours() {
+    local d=${XDG_CONFIG_HOME:-$HOME/.config} f
+    for f in gtk-3.0/gtk.css gtk-4.0/gtk.css; do [[ ! -s $d/$f ]] || ! grep -qE '@import|@define-color|--[a-z-]+ *:' "$d/$f" || echo "$f"; done
+    [[ ! -r $d/kdeglobals ]] || ! grep -q '^\[Colors:' "$d/kdeglobals" || echo kdeglobals
+}
+# colours aside|restore: only names change, and only of these files
+colours() {
+    local d=${XDG_CONFIG_HOME:-$HOME/.config} f any=
+    if [[ $sub == aside ]]; then
+        for f in $(own_colours); do
+            [[ ! -e $d/$f.before-liquidnix ]] || { note "$f stays: $f.before-liquidnix is there already"; continue; }
+            change "$f becomes $f.before-liquidnix" mv "$d/$f" "$d/$f.before-liquidnix"; any=1
+        done
+    else
+        for f in gtk-3.0/gtk.css gtk-4.0/gtk.css kdeglobals; do
+            [[ -e $d/$f.before-liquidnix || -L $d/$f.before-liquidnix ]] || continue
+            [[ ! -e $d/$f ]] || { note "$f was made again meanwhile. Yours is still $f.before-liquidnix"; continue; }
+            change "$f is back" mv "$d/$f.before-liquidnix" "$d/$f"; any=1
+        done
+    fi
+    [[ -n $any ]] && say "Apps show it when they are opened again." || say "There was nothing to do."
+}
 dots_sums() { local d; dots_there | while read -r d; do find -H "${XDG_CONFIG_HOME:-$HOME/.config}/$d" -type f -exec sha256sum {} + 2> /dev/null || true; done | sort; }
 # Our places outside the home folder. pacman refuses to write over another's file, but only after everything has been updated and built
 conflicts() {
@@ -457,6 +489,16 @@ doctor() {
         old=$(awk -F'\t' '$3 != "" { print $1 }' "$apple/current/made.tsv" | tr '\n' ' ')
         [[ -z $old ]] && good "Apple's files: macOS build $(< "$apple/current/BUILD")" || note "note  Apple's files: these could not be made: $old"
     else note "note  Apple's files are not here. LiquidNix uses its own shapes: liquidnix import"; fi
+    if [[ $EUID != 0 ]]; then
+        old=$(own_colours | tr '\n' ' ')
+        [[ -z $old ]] || note "note  another setup wrote colours for apps into ~/.config: ${old}so these apps don't follow light and dark. liquidnix colours aside renames the files, liquidnix colours restore brings them back"
+        [[ -z ${GTK_THEME:-} ]] || note "note  GTK_THEME=$GTK_THEME is set somewhere, so apps of GTK don't follow light and dark"
+        if [[ ${LIQUIDNIX_SESSION:-} == 1 ]]; then
+            kept=$(DCONF_PROFILE=/usr/share/liquidnix/session/dconf gsettings get org.gnome.desktop.interface color-scheme 2> /dev/null || true)
+            old=$(busctl --user call org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.portal.Settings ReadOne ss org.freedesktop.appearance color-scheme 2> /dev/null | awk '{ print $NF }' || true)
+            case $kept/$old in "'prefer-dark'/1" | "'prefer-light'/2") good "apps are told light or dark" ;; *) wrong "apps are told something else than light or dark as chosen (${kept:-nothing}, ${old:-nobody answers})" ;; esac
+        fi
+    fi
     if [[ $on == liquidnix-login.service ]]; then
         enabled liquidnix-hold.socket && good "the wallpaper stays between login and desktop" || wrong "liquidnix-hold.socket is off"
         installed greetd || wrong "greetd is missing"
@@ -543,8 +585,51 @@ as_person() {
     rm -rf "${dir:?}"
     exit $status
 }
+# ---- new versions ----
+version_now() { pacman -Q liquidnix 2> /dev/null | sed 's/^liquidnix //; s/-[^-]*$//'; }
+# The highest tag, asked for as git does
+newest() {
+    curl -fsSL --retry 2 --max-time 30 "$repository/info/refs?service=git-upload-pack" | tr -d '\0' | grep -aoE 'refs/tags/v[0-9]+(\.[0-9]+)+$' | sed 's|.*/v||' | sort -V | tail -1
+}
+newer() { [[ $(vercmp "$1" "$2") -gt 0 ]]; }
+# What the tag holds, in the form of a release: everything in one folder, with the version in it. Says where it is
+fetch() {
+    local v=$1 dir=$cache/release-$1 d
+    if [[ ! -s $dir/liquidnix-$v.tar.gz ]]; then
+        rm -rf "${dir:?}"; mkdir -p "$dir/liquidnix"
+        curl -fL --retry 3 --no-progress-meter -o "$dir/source.tar.gz" "$repository/archive/refs/tags/v$v.tar.gz" >&2 || return 1
+        tar -xzf "$dir/source.tar.gz" -C "$dir/liquidnix" --strip-components=1 || return 1
+        [[ -s $dir/liquidnix/installer/liquidnix && -s $dir/liquidnix/installer/PKGBUILD ]] || return 1
+        echo "$v" > "$dir/liquidnix/version"
+        tar -C "$dir" -czf "$dir/part" liquidnix && mv "$dir/part" "$dir/liquidnix-$v.tar.gz" || return 1
+        rm -rf "${dir:?}/liquidnix" "$dir/source.tar.gz"
+        for d in "$cache"/release-*; do [[ $d == "$dir" ]] || rm -rf "${d:?}"; done
+    fi
+    echo "$dir/liquidnix-$v.tar.gz"
+}
+# The installer of the new version does the rest: it knows what has to change
+update_newest() {
+    local have new file dir
+    have=$(version_now); new=$(newest) || die "the versions could not be looked up at $repository. Is the internet there?"
+    if ! newer "$new" "$have"; then say "LiquidNix $have is the newest."; exit 0; fi
+    say "LiquidNix $new is there, and this is $have."
+    file=$(fetch "$new") || die "LiquidNix $new could not be fetched. Nothing was changed."
+    dir=$(dirname "$file")/installer; mkdir -p "$dir"; tar -xzf "$file" -C "$dir" --strip-components=2 liquidnix/installer
+    exec bash "$dir/liquidnix" update --from "$file" "$@"
+}
+# In our session a timer asks (liquidnix-update.timer): once for each version, and nothing is fetched before someone says so
+check_session() {
+    local have new told=$home_state/update-told answer
+    ! grep -qsE '"updates\.check": *false' "${XDG_CONFIG_HOME:-$HOME/.config}/liquidnix/settings.json" || return 0
+    have=$(version_now); new=$(newest) || return 0
+    newer "$new" "$have" && [[ $(cat "$told" 2> /dev/null || true) != "$new" ]] || return 0
+    for _ in {1..40}; do busctl --user --quiet status org.freedesktop.Notifications > /dev/null 2>&1 && break; sleep .5; done
+    mkdir -p "$home_state"; echo "$new" > "$told"
+    answer=$(notify-send -a LiquidNix -i preferences-system -A "update=Update…" "LiquidNix $new is available" "You have $have. It is also in Settings, General, Software Update." || true)
+    [[ $answer != update ]] || systemd-run --user --quiet --collect "${TERMINAL:-kitty}" sh -c 'liquidnix update; echo; echo Press Return to close; read -r _'
+}
 install_all() {
-    [[ -n $from || -n $package ]] || die "from which release? --from FILE.tar.gz"
+    [[ -n $from || -n $package ]] || die "from which release? --from FILE.tar.gz, or use install.sh from $repository"
     [[ -z $from || -r $from ]] || die "$from can't be read"
     [[ -z $package || -r $package ]] || die "$package can't be read"
     [[ -z $from ]] || from=$(realpath "$from"); [[ -z $package ]] || package=$(realpath "$package")
@@ -558,7 +643,7 @@ install_all() {
     if [[ -n $other ]]; then note "these files of your setup were changed meanwhile by another program (LiquidNix writes none of them):"; say "$other"
     elif [[ -n $sums ]]; then note "your setup: $(wc -l <<< "$sums") files compared, all as before"; fi
     # What went before is complete without it
-    [[ $macos == no ]] || import "$macos" || say "${red}Apple's files are not there.$plain Everything else is. Try again later: liquidnix import"
+    [[ $macos == no ]] || import "$macos" || own_file || say "${red}Apple's files are not there.$plain Everything else is. Try again later: liquidnix import"
     doctor || die "something is not right, see above. All of it: $log"
     title "Done"; say "Restart the computer, and choose LiquidNix at login."
 }
@@ -573,6 +658,7 @@ import() {
     rm -rf "${new:?}" "${new:?}".half "${new:?}"-*     # of one that was killed
     ICON=$importer/icon python3 "$importer/import.py" "$source" "$new" 2>&1 | tee -a "$log" | sed -u 's/^/  /' || true
     [[ -s $new/BUILD ]] || return 1
+    echo "$recipe" > "$new/RECIPE"
     # In our session there is a window and no terminal: only this step has the rights of root, and the desktop asks for the password
     if [[ -n $session ]]; then
         note "putting them into $apple"
@@ -586,6 +672,17 @@ import() {
     put_apple "$new" || status=1
     rm -rf "${new:?}"
     return $status
+}
+# The download didn't work: a macOS installer that this person has does too
+own_file() {
+    local f
+    [[ $macos == download && -z $yes && -t 0 ]] || return 1
+    note "The download from Apple didn't work. If you have macOS Tahoe's installer (InstallAssistant.pkg), it can be used instead."
+    while read -rp "Its path, or nothing to go on without: " f && [[ -n $f ]]; do
+        f=${f/#\~/$HOME}; [[ -f $f && -r $f ]] || { note "$f can't be read"; continue; }
+        import "$(realpath "$f")" && return
+    done
+    return 1
 }
 put_apple() {
     local new=$1 build to old status=0
@@ -661,7 +758,9 @@ liquidnix doctor                            says what is wrong, changes nothing
 liquidnix import [InstallAssistant.pkg]     Apple's icons, font and pictures, from Apple's server or from that file
 liquidnix login-manager ours|restore        our login screen, or the one from before
 liquidnix network networkmanager|restore    NetworkManager for the Wi-Fi menu, or what made the network before
-liquidnix update --from RELEASE.tar.gz      a newer LiquidNix, everything else stays as chosen
+liquidnix update [--from RELEASE.tar.gz]    the newest LiquidNix, everything else stays as chosen
+liquidnix check                             says whether there is a newer one
+liquidnix colours aside|restore             another setup's colours for apps, which keep them from following light and dark
 liquidnix plugin                            makes the glass again after an update of Hyprland (the session does it by itself)
 liquidnix uninstall                         takes everything away again
   --dry-run            only says what would happen
@@ -678,8 +777,9 @@ H
 keeper=
 trap '[[ -z $keeper ]] || kill "$keeper" 2> /dev/null || true' EXIT
 what=${1:-help}; [[ $# == 0 ]] || shift
+given=("$@")
 [[ $what != @(import|put-apple) || $# == 0 || $1 == -* ]] || { macos=$1; shift; }
-[[ $what != @(login-manager|network) ]] || { sub=${1:-}; [[ $# == 0 ]] || shift; }
+[[ $what != @(login-manager|network|colours) ]] || { sub=${1:-}; [[ $# == 0 ]] || shift; }
 while [[ $# -gt 0 ]]; do
     case $1 in
         --dry-run) dry=1 ;; --yes) yes=1 ;; --session) session=1 ;; --real-computer) ;; # was needed before the first release
@@ -698,25 +798,34 @@ case $what in
     update)
         installed liquidnix || die "LiquidNix is not installed. liquidnix install does that"
         # The first start is for new people
+        [[ -n $from || -n $package ]] || { guard; update_newest ${given[@]+"${given[@]}"}; }
         [[ -n $dry ]] || { mkdir -p "$home_state" && touch "$home_state/first-start-done"; }
-        apps=no; network=keep; nvidia=keep; login=keep; macos=${macos:-no}; ! enabled liquidnix-login.service || login=ours
+        if apple_again; then again=1; else macos=${macos:-no}; fi
+        apps=no; network=keep; nvidia=keep; login=keep; ! enabled liquidnix-login.service || login=ours
         install_all ;;
+    check)
+        installed liquidnix || die "LiquidNix is not installed"
+        if [[ -n $session ]]; then check_session; exit 0; fi
+        have=$(version_now); new=$(newest) || die "the versions could not be looked up at $repository. Is the internet there?"
+        if newer "$new" "$have"; then say "LiquidNix $new is there, and this is $have. liquidnix update fetches it"; else say "LiquidNix $have is the newest."; fi ;;
+    versions) echo "$(version_now) $(newest || true)" ;;      # for Settings
     import)
         guard; start_log
         if [[ -z $macos ]]; then
             [[ -z $yes ]] || die "--yes does not answer this one: --macos download does"
             [[ -t 0 ]] || die "nobody is here to answer. --macos download fetches them"
-            [[ $(ask "$(apple_question)" second "Download them from Apple (about 400 MB)" "No") == first ]] || { say "Nothing was changed."; exit 0; }
+            [[ $(ask "$(apple_question)" first "Download them from Apple (about 400 MB)" "No") == first ]] || { say "Nothing was changed."; exit 0; }
             macos=download
         fi
         [[ $macos != no ]] || exit 0
         [[ -n $session ]] || rights
-        import "$macos" || die "Apple's files could not be made. What was there before is still there. All of it: $log"
+        import "$macos" || own_file || die "Apple's files could not be made. What was there before is still there. All of it: $log"
         [[ -n $dry ]] || { title "Done"; say "Log out and in again to see them everywhere."; } ;;
     put-apple)
         # Started by import through pkexec, never by hand
         [[ $EUID == 0 && -d $macos ]] || die "liquidnix import does this"
         put_apple "$macos" ;;
+    colours) guard; start_log; [[ $sub == @(aside|restore) ]] || die "aside or restore?"; colours ;;
     plugin) plugin ;;
     doctor) doctor ;;
     login-manager)

@@ -306,6 +306,13 @@ impl Window {
             to.send(Message::Folder(p.into(), entries, free)).is_ok()
         });
     }
+    /// As on the Mac: moved on the same disk, copied to another one; Option copies and Command moves. What other programs give out is copied,
+    /// since they can't say that they mean it to go away.
+    fn moves(&self, to: &Path, kind: &str) -> bool {
+        let Some(disk) = clipboard::ours(kind) else { return self.view.held & view::COMMAND != 0 && !self.view.carried.is_empty() };
+        let held = self.view.held;
+        to == trash_folder() || (held & view::OPTION == 0 && (held & view::COMMAND != 0 || clipboard::disk_of(&[to.into()]) == Some(disk)))
+    }
     fn job(&self, job: Job) {
         BUSY.fetch_add(1, Relaxed);
         if self.jobs.send(job).is_err() {
@@ -431,6 +438,19 @@ impl Window {
                 Effect::Name(item, name) => self.job(Job::Rename(item, name)),
                 Effect::Answer(n) => self.answer(n),
                 Effect::Stop => self.stop.store(true, Relaxed),
+                Effect::Carry(pane) => {
+                    let (size, at, all) = self.view.in_hand(pane);
+                    // Drawn now: the window goes on while the picture is in the hand
+                    let picture = cairo::RecordingSurface::create(cairo::Content::ColorAlpha, None);
+                    let Ok(picture) = picture else { continue };
+                    if let Ok(c) = cairo::Context::new(&picture) {
+                        self.view.paint_hand(&c, pane, &all);
+                    }
+                    wish.carry = Some(window::Carry { forms: clipboard::dragged(&self.view.carried), picture: (size, at, Box::new(move |c| {
+                        let _ = c.set_source_surface(&picture, 0., 0.);
+                        let _ = c.paint();
+                    })) });
+                }
                 Effect::Minimize => wish.minimize = true,
                 Effect::Zoom => wish.zoom = true,
                 Effect::Popup(items, at) => {
@@ -666,6 +686,9 @@ impl App for Window {
     fn menus(&self) -> Option<(String, String)> {
         self.menus.as_ref()?.place()
     }
+    fn accepts(&self, offered: &[String]) -> Option<String> {
+        clipboard::best(offered)
+    }
     fn paint(&mut self, c: &cairo::Context, _: bool) -> Option<Duration> {
         let next = self.view.paint(c);
         if let Some(icons) = self.view.icons.as_ref().filter(|_| !self.view.wanted.is_empty()) {
@@ -679,6 +702,7 @@ impl App for Window {
         wish.redraw = true;
         let moves = matches!(event, Event::Point(_) | Event::Leave | Event::Scroll(..) | Event::Sideways(..) | Event::Held(_) | Event::Message(Message::Icon(_)));
         let effects = match event {
+            Event::Point(at) if let Some(carry) = self.view.takes(at) => vec![carry],
             Event::Point(at) => {
                 wish.redraw = self.view.point(Some(at));
                 wish.cursor = Some(match (edge(at, self.view.size), self.view.at(at)) {
@@ -767,6 +791,29 @@ impl App for Window {
             }
             Event::Message(m) => {
                 self.news(m, wish);
+                vec![]
+            }
+            Event::Over(over) => {
+                let to = self.view.over(over.as_ref().map(|o| o.0));
+                wish.take = to.zip(over).map(|(to, o)| if self.moves(&to, &o.1) { window::Take::Move } else { window::Take::Copy });
+                vec![]
+            }
+            Event::Dropped(at, kind, data, moves) => {
+                let to = self.view.over(Some(at));
+                self.view.over(None);
+                let items = clipboard::listed(&data);
+                if let Some(to) = to.filter(|_| !items.is_empty()) {
+                    // Only what our own windows give out is taken away from where it was
+                    let moves = moves && self.moves(&to, &kind);
+                    self.job(if to == trash_folder() { Job::Trash(items) } else { Job::Bring(items, to, moves) });
+                }
+                self.view.carried.clear();
+                vec![]
+            }
+            Event::Carried => {
+                // What was let go here may still be on its way: `Dropped` clears the list too
+                self.view.carried.clear();
+                self.view.over(None);
                 vec![]
             }
             Event::Raw(..) | Event::Shape(..) => vec![],

@@ -172,17 +172,61 @@ pub fn glass(c: &Context, look: Look, r: Rect, radius: f64, large: bool) {
     draw::fill(c, r.grown(-2.), radius - 2., grey(body));
 }
 
+/// A window's button without its symbol, from the layers that macOS has for it: a disc, and .25 inside
+/// its edge a ring of .5 in the same colour at .65. The ring darkens what is below (plusD), the inactive ones in the dark look lighten it (plusL).
+/// The edge is as soft as CoreAnimation makes it, sat(.5 - d / fwidth(d)), so it is computed pixel by pixel: the same as in ../../plugin/TitleBar.cpp.
+pub fn disc(c: &Context, look: Look, name: &str, state: &str, r: Rect) {
+    let still = matches!(state, "inactive" | "disabled");
+    let ink = match name {
+        _ if still => [if look.dark { 0.1373 } else { 0.8627 }; 3],
+        "close" => [1., 0.3608, 0.3725],
+        "minimize" => [0.9804, 0.7843, 0.],
+        _ => [0.2039, 0.7804, 0.349],
+    };
+    let back = if look.dark { 40. / 255. } else { 1. };
+    let k = draw::dense(c);
+    let (n, half) = ((r.w * k).round().max(2.) as usize, r.w * k / 2.);
+    let middle = n as f64 / 2.;
+    let far = |x: usize, y: usize| (x as f64 + 0.5 - middle).hypot(y as f64 + 0.5 - middle);
+    let Ok(mut image) = cairo::ImageSurface::create(cairo::Format::ARgb32, n as i32, n as i32) else { return };
+    let stride = image.stride() as usize;
+    if let Ok(mut data) = image.data() {
+        for y in 0..n {
+            for x in 0..n {
+                // Neighbours in a block of 2 x 2 pixels, as on a graphics card
+                let (x0, y0) = (x & !1, y & !1);
+                let wide = ((far(x0 + 1, y) - far(x0, y)).abs() + (far(x, y0 + 1) - far(x, y0)).abs()).max(1e-4);
+                let inside = |radius: f64| (0.5 - (far(x, y) - radius) / wide).clamp(0., 1.);
+                let (a, ring) = (inside(half), 0.65 * (inside(half - 0.25 * k) - inside(half - 0.75 * k)));
+                let mut pixel = [0., 0., 0., a];
+                for (to, i) in pixel.iter_mut().zip([ink[2], ink[1], ink[0]]) {
+                    let v = match (still, look.dark) {
+                        (true, true) => back + i * a + ring * i,
+                        (true, false) => back - a * (1. - i) - ring * (1. - i),
+                        _ => back * (1. - a) + i * a - ring * (1. - i),
+                    };
+                    *to = ((v.clamp(0., 1.) - back * (1. - a)) * if state == "pressed" { 1. - 0.1706 * a } else { 1. }).clamp(0., a);
+                }
+                for (to, v) in data[y * stride + x * 4..][..4].iter_mut().zip(pixel) {
+                    *to = (v * 255.).round() as u8;
+                }
+            }
+        }
+    }
+    let _ = c.save();
+    c.translate(r.x, r.y);
+    c.scale(r.w / n as f64, r.h / n as f64);
+    if c.set_source_surface(&image, 0., 0.).is_ok() {
+        let _ = c.paint();
+    }
+    let _ = c.restore();
+}
+
 /// One of a window's three buttons, at its left top corner: `close`, `minimize` or `zoom`, and `idle`, `hovered`, `pressed` or `inactive`.
 pub fn window_button(c: &Context, look: Look, name: &str, state: &str, at: (f64, f64)) {
     let r = rect(at.0, at.1, 14., 14.);
     if !file(c, &format!("window-buttons/{name}-{state}-{}", if look.dark { "dark" } else { "light" }), ["@1x", "@8x"], r) {
-        let ink = match name {
-            _ if state == "inactive" => look.quaternary(),
-            "close" => (1., 0.373, 0.341, 1.),
-            "minimize" => (1., 0.741, 0.18, 1.),
-            _ => (0.157, 0.784, 0.251, 1.),
-        };
-        draw::fill(c, r, 7., ink);
+        disc(c, look, name, state, r);
     }
 }
 
@@ -192,7 +236,7 @@ pub fn window_buttons(c: &Context, look: Look, close: &str) {
     for (i, name) in [format!("close-{close}"), "minimize-disabled".into(), "zoom-disabled".into()].iter().enumerate() {
         let r = rect(9. + 23. * i as f64, 9., 14., 14.);
         if !file(c, &format!("window-buttons/{name}-{theme}"), ["@1x", "@8x"], r) {
-            draw::fill(c, r, 7., if i == 0 && close != "inactive" { (1., 0.373, 0.341, 1.) } else { look.quaternary() });
+            disc(c, look, "close", if i == 0 { close } else { "inactive" }, r);
         }
     }
 }

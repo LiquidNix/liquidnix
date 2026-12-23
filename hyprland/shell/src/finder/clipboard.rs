@@ -1,6 +1,5 @@
 //! Files on the clipboard, in the forms that other file managers know. A small process of our own offers them (`liquidnix-finder --clipboard`), so they stay
 //! there when the window is gone, until something else is copied.
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{error::Error, ffi::OsStr, io::{Read, Write}, os::unix::{ffi::OsStrExt, process::CommandExt}, path::{Path, PathBuf}, process::{Command, Stdio}};
 use wayland_client::{
     Connection, Dispatch, QueueHandle, delegate_noop, event_created_child,
@@ -41,6 +40,31 @@ fn form(kind: &str, paths: &[PathBuf]) -> Vec<u8> {
     }
 }
 const TEXTS: [&str; 5] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "TEXT", "STRING"];
+
+/// What is dragged by one of our windows has this form too, with the disk it is on in its name, so that another of our windows knows before it is let go.
+const OURS: &str = "application/x-liquidnix-files;disk=";
+/// The forms of what is dragged. Without "copy" or "cut": that form belongs to the clipboard.
+pub fn dragged(paths: &[PathBuf]) -> Vec<(String, Vec<u8>)> {
+    let disk = disk_of(paths).map_or("several".into(), |d| d.to_string());
+    [format!("{OURS}{disk}"), LIST.into()].into_iter().chain(TEXTS.map(String::from)).map(|k| { let data = form(if k.starts_with(OURS) { LIST } else { &k }, paths); (k, data) }).collect()
+}
+/// The one disk that all of them are on.
+pub fn disk_of(paths: &[PathBuf]) -> Option<u64> {
+    let disk = |p: &PathBuf| Some(std::os::unix::fs::MetadataExt::dev(&std::fs::symlink_metadata(p).ok()?));
+    let first = disk(paths.first()?)?;
+    paths.iter().all(|p| disk(p) == Some(first)).then_some(first)
+}
+/// Which of the forms on offer we take.
+pub fn best(offered: &[String]) -> Option<String> {
+    offered.iter().find(|k| k.starts_with(OURS)).or(offered.iter().find(|k| *k == LIST)).cloned()
+}
+/// The disk, if one of our windows gave it out.
+pub fn ours(kind: &str) -> Option<u64> {
+    kind.strip_prefix(OURS)?.parse().ok()
+}
+pub fn listed(data: &[u8]) -> Vec<PathBuf> {
+    String::from_utf8_lossy(data).lines().filter(|l| !l.starts_with('#')).filter_map(path).collect()
+}
 
 pub fn copy(paths: &[PathBuf]) -> Result<(), String> {
     let program = crate::apps::program();
@@ -109,17 +133,7 @@ impl Dispatch<ExtDataControlSourceV1, ()> for Holder {
     fn event(state: &mut Self, _: &ExtDataControlSourceV1, event: ext_data_control_source_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         match event {
             ext_data_control_source_v1::Event::Send { mime_type, fd } => {
-                let data = form(&mime_type, &state.paths);
-                // Someone who doesn't read must not stop the others, nor keep a thread for ever
-                std::thread::spawn(move || {
-                    let mut to = std::fs::File::from(fd);
-                    for part in data.chunks(4096) {
-                        let wait = Timespec { tv_sec: 10, tv_nsec: 0 };
-                        if poll(&mut [PollFd::new(&to, PollFlags::OUT)], Some(&wait)).unwrap_or(0) == 0 || to.write_all(part).is_err() {
-                            return;
-                        }
-                    }
-                });
+                crate::window::give(fd, form(&mime_type, &state.paths).into());
             }
             ext_data_control_source_v1::Event::Cancelled => state.over = true,
             _ => {}
@@ -159,5 +173,10 @@ mod tests {
         assert_eq!(form(GNOME, &two), b"copy\nfile:///a%20b\nfile:///c");
         assert_eq!(form(LIST, &two), b"file:///a%20b\r\nfile:///c\r\n");
         assert_eq!(form("text/plain", &two), b"a b\nc");
+        let all = dragged(&["/".into()]);
+        let kinds: Vec<String> = all.iter().map(|f| f.0.clone()).collect();
+        assert_eq!(ours(&best(&kinds).unwrap()), disk_of(&["/".into()]));
+        assert_eq!((best(&["text/plain".into()]), best(&[LIST.into()]).as_deref(), ours(LIST)), (None, Some(LIST), None));
+        assert_eq!(listed(b"# note\r\nfile:///a%20b\r\nhttp://x/\r\nfile:///c\r\n"), two);
     }
 }

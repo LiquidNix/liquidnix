@@ -39,6 +39,8 @@ pub struct System {
     /// These two take long, so they come later.
     pub storage: Option<Vec<general::Volume>>,
     pub updates: Option<Result<Vec<(String, String, String)>, String>>,
+    /// LiquidNix itself: what is here, and the newest.
+    pub ours: Option<(String, Option<String>)>,
     pub users: Option<Vec<general::User>>,
     pub printers: Option<Vec<general::Printer>>,
 }
@@ -115,6 +117,7 @@ pub enum Order {
     /// What took long is there.
     Storage(Vec<general::Volume>),
     Updates(Result<Vec<(String, String, String)>, String>),
+    Ours(Option<(String, Option<String>)>),
 }
 pub enum News {
     Now(Box<System>),
@@ -138,12 +141,20 @@ pub fn work(orders: mpsc::Receiver<Order>, back: mpsc::Sender<Order>, say: impl 
                 let back = back.clone();
                 match page.as_str() {
                     "storage" => _ = std::thread::spawn(move || back.send(Order::Storage(general::storage()))),
-                    "updates" => _ = std::thread::spawn(move || back.send(Order::Updates(general::updates()))),
+                    "updates" => {
+                        let other = back.clone();
+                        std::thread::spawn(move || other.send(Order::Ours(general::ours())));
+                        std::thread::spawn(move || back.send(Order::Updates(general::updates())));
+                    }
                     _ => {}
                 }
             }
             Ok(Order::Storage(v)) => {
                 now.storage = Some(v);
+                say(News::Now(Box::new(now.clone())));
+            }
+            Ok(Order::Ours(o)) => {
+                now.ours = o;
                 say(News::Now(Box::new(now.clone())));
             }
             Ok(Order::Updates(u)) => {

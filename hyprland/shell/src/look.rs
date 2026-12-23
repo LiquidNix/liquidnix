@@ -14,7 +14,8 @@ fn wanted(dark: bool, bars: bool, ours: &str) -> Vec<(&'static str, &'static str
     let font = if there("/usr/share/fonts/liquidnix/SFNS.ttf") { "System Font 9.75" } else { "Inter 9.75" };
     let icons = if !there("/usr/share/icons/macos/index.theme") { "Adwaita" } else if dark { "macos-dark" } else { "macos" };
     vec![
-        (FACE, "gtk-theme", if dark { "Adwaita-dark" } else { "Adwaita" }.into()), // GTK 3
+        // GTK 3. Its own dark look has no name that can be set ("Adwaita-dark" is light without a package), so two of ours do nothing but take one of its two
+        (FACE, "gtk-theme", if dark { "LiquidNix-dark" } else { "LiquidNix" }.into()),
         (FACE, "accent-color", accent(ours).into()),
         // The Mac's system font has 13 points, which are pixels at scale 1: 9.75 points of 96 to an inch
         (FACE, "font-name", font.into()),
@@ -22,8 +23,9 @@ fn wanted(dark: bool, bars: bool, ours: &str) -> Vec<(&'static str, &'static str
         (FACE, "icon-theme", icons.into()),
         // Our title bar has the buttons. Without it the app shows its own, on the Mac's side
         ("org.gnome.desktop.wm.preferences", "button-layout", if bars { ":" } else { "close,minimize,maximize:" }.into()),
-        // xdg-desktop-portal-gtk tells everyone who asks, also Firefox, Chromium and Qt.. Last, when the rest is there
-        (FACE, "color-scheme", if dark { "prefer-dark" } else { "default" }.into()),
+        // xdg-desktop-portal-gtk tells everyone who asks, also Firefox, Chromium and Qt. Last, when the rest is there.
+        // Not "default" for light: that means no wish, and apps that like it dark stay dark
+        (FACE, "color-scheme", if dark { "prefer-dark" } else { "prefer-light" }.into()),
     ]
 }
 /// Everything that isn't so yet.
@@ -63,6 +65,6 @@ mod tests {
     fn every_accent_has_a_near_one() {
         let of = |name| wanted(true, true, name).into_iter().find(|w| w.1 == "accent-color").unwrap().2;
         assert_eq!((of("graphite").as_str(), of("green").as_str(), of("blue").as_str()), ("slate", "green", "blue"));
-        assert_eq!(wanted(false, true, "blue").last().unwrap().2, "default");
+        assert_eq!(wanted(false, true, "blue").last().unwrap().2, "prefer-light");
     }
 }

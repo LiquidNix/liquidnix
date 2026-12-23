@@ -15,13 +15,13 @@ Way back at any time: `liquidnix login-manager restore`, or `liquidnix uninstall
 
 ## Trying a fix
 
-A release file is the source. Change the unpacked folder, pack it again and update from it:
+Every version is a tag here, and what the tag holds is the source. Change it, pack it and update from that file:
 
 ```sh
-curl -LO https://github.com/LiquidNix/liquidnix/releases/download/v0.1.0/liquidnix-0.1.0.tar.gz
-tar -xzf liquidnix-0.1.0.tar.gz
-# change something in liquidnix/, and write another version, such as 0.1.0.1, into liquidnix/version
-tar -czf liquidnix-mine.tar.gz liquidnix
+git clone https://github.com/LiquidNix/liquidnix && git -C liquidnix checkout "v$(pacman -Q liquidnix | sed 's/.* //; s/-.*//')"
+# change something in liquidnix/
+echo 0.1.1.1 > liquidnix/version    # the version with one more number: the next real one is still newer
+tar --exclude=.git -czf liquidnix-mine.tar.gz liquidnix
 liquidnix update --from liquidnix-mine.tar.gz
 ```
 
@@ -33,7 +33,7 @@ Everything is built again, so it takes a few minutes. Log out and in to see it.
 | `hyprland/shell` | Rust: Dock, menu bar, panels, Spotlight, Settings, Finder, lock and login screen |
 | `hyprland/session` | the session: Hyprland's configuration in Lua, window rules, systemd services |
 | `hyprland/login` | the service and configuration of our login screen, on greetd |
-| `install.sh` | fetches the release and starts its installer; changes in this repository don't reach it before a new release |
+| `install.sh` | fetches the newest tag and starts its installer; changes in this repository don't reach people before the next tag |
 | `installer` | the `liquidnix` command (Bash), the package, the list of packages |
 | `tools/installer` | reads Apple's installer (Python) |
 

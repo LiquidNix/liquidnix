@@ -5,7 +5,7 @@
   <a href="docs/install.md">Install</a> · <a href="docs/fixing.md">When something is wrong</a> · <a href="docs/how-it-was-made.md">How it was made</a> · <a href="docs/apple-files.md">Apple's files</a> · <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
-> **0.1.0 is a first, early version.** It was tried in virtual machines with Arch Linux. Nobody had run it on a real computer when it came out: no laptop, no NVIDIA card, no second display. It installs next to your desktop, and one command takes it away again.
+> **This is an early version.** It's tested in virtual machines with Arch Linux, and the first people are trying it on real computers now. Laptops, NVIDIA cards and second displays have hardly been tried. It installs next to your desktop, and one command takes it away again.
 
 LiquidNix is a Linux desktop that behaves like macOS 26: Liquid Glass, the Dock and its magnification, Spotlight, Control Center, Mission Control, the lock screen. It runs on [Hyprland](https://hypr.land), so windows still tile unless you'd rather have them float.
 
@@ -22,11 +22,13 @@ git clone https://github.com/LiquidNix/liquidnix
 
 Or without git: `curl -fsSL https://raw.githubusercontent.com/LiquidNix/liquidnix/main/install.sh | bash`
 
-It fetches the release, checks it, shows everything it's going to do and asks before it starts. Your own Hyprland settings aren't read or changed: LiquidNix is one more desktop to choose at login. [More about installing, updating and removing](docs/install.md).
+It fetches the newest version, shows everything it's going to do and asks before it starts. Your own Hyprland settings aren't read or changed: LiquidNix is one more desktop to choose at login.
+
+Update with `liquidnix update`. (0.1.0 doesn't know that yet: run the line above once more.) [More about installing, updating and removing](docs/install.md).
 
 ## Bring your own macOS
 
-There are no Apple files in this repository, and there never will be. LiquidNix works without them, with a free font and its own shapes. If you want Apple's icons, font and symbols, the setup can fetch them from Apple's own server (about 400 MB) or take them out of an `InstallAssistant.pkg` you have. They belong to Apple, and Apple's license allows them on Apple's computers only. [Apple's files](docs/apple-files.md) lists what's taken.
+There are no Apple files in this repository, and there never will be. To look like macOS, LiquidNix needs Apple's icons, font and symbols, and the setup offers to fetch them from Apple's own server (about 400 MB). If that doesn't work, it takes them out of an `InstallAssistant.pkg` you have. Without them you get a free font and shapes of our own. They belong to Apple, and Apple's license allows them on Apple's computers only. [Apple's files](docs/apple-files.md) lists what's taken.
 
 ## Where it stands
 

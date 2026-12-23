@@ -4,6 +4,6 @@ Description=LiquidNix desktop
 BindsTo=graphical-session.target
 After=graphical-session.target
 Wants=liquidnix-panels.service liquidnix-dock.service liquidnix-wallpaper.service liquidnix-idle.service liquidnix-finder.service
-Wants=liquidnix-clipboard-text.service liquidnix-clipboard-image.service liquidnix-clipboard-keep.service liquidnix-password.service liquidnix-night.service liquidnix-look.service liquidnix-first.service
+Wants=liquidnix-clipboard-text.service liquidnix-clipboard-image.service liquidnix-clipboard-keep.service liquidnix-password.service liquidnix-night.service liquidnix-look.service liquidnix-first.service liquidnix-update.timer
 # The Login Items: systemd makes services of the files in the autostart folders and leaves out those for other desktops
 Wants=xdg-desktop-autostart.target

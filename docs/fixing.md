@@ -44,3 +44,11 @@ If the `liquidnix` command itself is broken, use the one in the folder you clone
 ## Reporting it
 
 Open an issue with your graphics card, whether it's a laptop, the output of `liquidnix doctor`, and the lines from the log. Read them first and take out names you don't want to share. No screenshots with Apple's icons or font, please ([why](../CONTRIBUTING.md#never-add-apples-files)).
+
+## Some apps are dark in light mode, or light in dark mode
+
+Another setup wrote its own colours for apps into `~/.config`, and those win over every theme. `liquidnix doctor` names the files. `liquidnix colours aside` renames them, `liquidnix colours restore` brings them back. Your other desktop loses those colours meanwhile.
+
+## Icons are missing or plain
+
+Update first: 0.1.0 forgot some. Then run `liquidnix import`, which fetches Apple's icons, font and symbols.

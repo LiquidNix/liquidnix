@@ -382,7 +382,7 @@ impl App for Dialog {
                     Message::Done => wish.close = true,
                 }
             }
-            Event::Scroll(..) | Event::Raw(..) | Event::Shape(..) | Event::Menu(_) | Event::Held(_) | Event::Sideways(..) | Event::Size(..) => {}
+            Event::Scroll(..) | Event::Raw(..) | Event::Shape(..) | Event::Menu(_) | Event::Held(_) | Event::Sideways(..) | Event::Size(..) | Event::Over(_) | Event::Dropped(..) | Event::Carried => {}
         }
     }
 }
