@@ -12,7 +12,7 @@ liquidnix doctor
 2. Your old login screen: `liquidnix login-manager restore`, then `sudo systemctl reboot`. If you kept yours, just choose your old desktop there.
 3. Everything away: `liquidnix uninstall`.
 
-If the `liquidnix` command itself is broken, use the one from the unpacked release: `./liquidnix/installer/liquidnix uninstall`.
+If the `liquidnix` command itself is broken, use the one in the folder you cloned: `./installer/liquidnix uninstall`.
 
 ## Where to look
 

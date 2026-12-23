@@ -16,12 +16,13 @@ It isn't a theme drawn after screenshots. We took macOS apart, read how it lays 
 On Arch Linux, or a system made from it, as your normal user:
 
 ```sh
-curl -LO https://github.com/LiquidNix/liquidnix/releases/download/v0.1.0/liquidnix-0.1.0.tar.gz
-tar -xzf liquidnix-0.1.0.tar.gz
-./liquidnix/installer/liquidnix install --from liquidnix-0.1.0.tar.gz
+git clone https://github.com/LiquidNix/liquidnix
+./liquidnix/install.sh
 ```
 
-It shows everything it's going to do and asks before it starts. Your own Hyprland settings aren't read or changed: LiquidNix is one more desktop to choose at login. [More about installing, updating and removing](docs/install.md).
+Or without git: `curl -fsSL https://raw.githubusercontent.com/LiquidNix/liquidnix/main/install.sh | bash`
+
+It fetches the release, checks it, shows everything it's going to do and asks before it starts. Your own Hyprland settings aren't read or changed: LiquidNix is one more desktop to choose at login. [More about installing, updating and removing](docs/install.md).
 
 ## Bring your own macOS
 
