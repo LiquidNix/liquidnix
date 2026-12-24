@@ -1,7 +1,7 @@
 //! Keyboard shortcuts: what each does, macOS' key for it or ours, and what the user has changed. They are bindings of the running
 //! Hyprland, never written into its configuration. What else has the same key there is paused by the plugin (../plugin/Shortcuts.cpp) and comes back.
 use crate::{hypr, settings};
-use std::sync::Mutex;
+use std::{path::PathBuf, sync::Mutex};
 
 #[derive(Clone, Copy)]
 pub enum Does {
@@ -155,10 +155,99 @@ pub fn with(id: &str, key: &str) -> String {
     }
     lines.join("\n")
 }
+pub fn off(id: &str) -> bool {
+    settings::text("keys.off").lines().any(|l| l == id)
+}
+/// "keys.off" with this one the other way round.
+pub fn turned(id: &str) -> String {
+    let set = settings::text("keys.off");
+    let mut lines: Vec<&str> = set.lines().filter(|l| *l != id && !l.is_empty()).collect();
+    if !off(id) {
+        lines.push(id);
+    }
+    lines.join("\n")
+}
 /// Another shortcut with the same key.
 pub fn twin(id: &str) -> Option<&'static str> {
     let mine = key(id);
-    all().find(|s| s.id != id && !mine.is_empty() && key(s.id).eq_ignore_ascii_case(&mine)).map(|s| s.title)
+    all().find(|s| s.id != id && !off(id) && !off(s.id) && !mine.is_empty() && key(s.id).eq_ignore_ascii_case(&mine)).map(|s| s.title)
+}
+
+// ---- Those of the configuration from before ----
+
+/// One of them, as previous.lua has read it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Before {
+    /// Its keys, in our order.
+    pub id: String,
+    pub on: bool,
+    pub text: String,
+}
+/// What Hyprland reads if it is started without us. In another session it is running already.
+pub fn before_file() -> Option<PathBuf> {
+    Some(crate::apps::config_dir().join("hypr/hyprland.lua")).filter(|p| settings::session() && p.is_file())
+}
+fn before_list() -> PathBuf {
+    PathBuf::from(std::env::var("XDG_RUNTIME_DIR").unwrap_or("/tmp".into())).join(format!("liquidnix-previous-{}", std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default()))
+}
+/// What was wrong with the file, and what was found until then.
+pub fn before() -> (String, Vec<Before>) {
+    listed(&std::fs::read_to_string(before_list()).unwrap_or_default())
+}
+fn listed(text: &str) -> (String, Vec<Before>) {
+    let mut lines = text.lines();
+    let problem = lines.next().unwrap_or_default().to_string();
+    let mut all: Vec<Before> = vec![];
+    for l in lines {
+        let mut parts = l.splitn(3, '\t');
+        let (Some(id), Some(on), Some(text)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        // The same keys twice are one choice
+        match all.iter_mut().find(|b| b.id == id) {
+            Some(b) => b.text += &format!(", {text}"),
+            None => all.push(Before { id: id.into(), on: on == "on", text: text.into() }),
+        }
+    }
+    (problem, all)
+}
+/// "keys.previous.set" with these on or off.
+pub fn before_with(ids: &[String], on: bool) -> String {
+    let set = settings::text("keys.previous.set");
+    let mut lines: Vec<String> = set.lines().filter(|l| l.rsplit_once('=').is_some_and(|l| !ids.iter().any(|i| i == l.0))).map(Into::into).collect();
+    lines.extend(ids.iter().map(|i| format!("{i}={}", if on { "on" } else { "off" })));
+    lines.join("\n")
+}
+/// Digits and the key left of 1 are places in our list and letters in others.
+fn same(ours: &str, theirs: &str) -> bool {
+    let at = |k: &str| k.split(" + ").map(|p| match p.to_uppercase().as_str() {
+        "0" => "CODE:19".to_string(),
+        "GRAVE" => "CODE:49".into(),
+        d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => format!("CODE:{}", d.as_bytes()[0] - b'0' + 9),
+        p => p.into(),
+    }).collect::<Vec<_>>();
+    !ours.is_empty() && at(ours) == at(theirs)
+}
+/// The Mac's shortcut that has these keys. It goes first.
+pub fn above(theirs: &str) -> Option<&'static Shortcut> {
+    all().find(|s| !off(s.id) && same(&key(s.id), theirs))
+}
+/// "keys.off" so that none of the Mac's takes keys from those of before.
+pub fn only_free(before: &[Before]) -> String {
+    all().filter(|s| off(s.id) || before.iter().any(|b| b.on && same(&key(s.id), &b.id))).map(|s| s.id).collect::<Vec<_>>().join("\n")
+}
+/// Takes them into the running Hyprland, or away.
+fn take_before(on: bool, say: impl Fn(&str)) {
+    const CODE: &str = include_str!("previous.lua");
+    let (list, file) = (before_list(), before_file());
+    let Some(file) = file.filter(|_| on) else {
+        let _ = std::fs::remove_file(&list);
+        // Nothing was ever read, so there is nothing to take away
+        return say("for _, b in ipairs(LIQUIDNIX_PREVIOUS_KEYS or {}) do pcall(function() b:remove() end) end; LIQUIDNIX_PREVIOUS_KEYS = {}; for _, b in pairs(LIQUIDNIX_BASE or {}) do pcall(function() b:set_enabled(true) end) end");
+    };
+    let code = list.with_extension("lua");
+    if let Err(e) = std::fs::write(&code, CODE) {
+        return eprintln!("liquidnix-shell: shortcuts: {e}");
+    }
+    say(&format!("dofile({:?})(true, {:?}, {:?}, {:?})", code.to_string_lossy(), file.to_string_lossy(), settings::text("keys.previous.set"), list.to_string_lossy()));
 }
 
 const MODIFIERS: [(&str, &str); 4] = [("CTRL", "Control"), ("ALT", "Option"), ("SHIFT", "Shift"), ("SUPER", "Meta")];
@@ -186,6 +275,12 @@ pub fn words(key: &str) -> String {
             "Next" => "Page Down".into(),
             "BackSpace" => "Delete".into(),
             "Delete" => "Forward Delete".into(),
+            // Hyprland takes names in any case, and some configurations have them all large
+            _ if part.starts_with("mouse") => match part { "mouse:272" => "Click".into(), "mouse:273" => "Right Click".into(), "mouse_up" => "Scroll Up".into(), "mouse_down" => "Scroll Down".into(), _ => part.replace(':', " ") },
+            _ if part.len() > 3 && part.chars().all(|c| c.is_ascii_uppercase()) => match part {
+                "BACKSPACE" => "Delete".into(), "DELETE" => "Forward Delete".into(), "PRIOR" => "Page Up".into(), "NEXT" => "Page Down".into(),
+                _ => part[..1].to_string() + &part[1..].to_lowercase(),
+            },
             _ => part.strip_prefix("XF86").unwrap_or(part).replace('_', " "),
         }
     };
@@ -233,7 +328,11 @@ pub fn apply(fresh: bool, shell: &str, lock: &str, page: impl Fn(&str) -> String
     // Without the plugin a key would do two things
     let on = settings::on("keys.on") && ready();
     let several = on && several_layouts();
-    let now = if on { format!("{}\n{lock}\n{several}", settings::text("keys.set")) } else { String::new() };
+    let before = settings::on("keys.previous") && before_file().is_some();
+    let mut now = if on { format!("{}\n{}\n{lock}\n{several}", settings::text("keys.set"), settings::text("keys.off")) } else { String::new() };
+    if before {
+        now += &format!("\nbefore\n{}", settings::text("keys.previous.set"));
+    }
     if !fresh && last.as_ref() == Some(&now) {
         return again(); // the plugin may be a new one, which knows nothing of the last
     }
@@ -242,9 +341,12 @@ pub fn apply(fresh: bool, shell: &str, lock: &str, page: impl Fn(&str) -> String
         a => eprintln!("liquidnix-shell: shortcuts: {}", a.as_deref().unwrap_or("no answer").trim()),
     };
     say("for _, b in ipairs(LIQUIDNIX_KEYS or {}) do pcall(function() b:remove() end) end; LIQUIDNIX_KEYS = {}");
+    if settings::session() {
+        take_before(before, say);
+    }
     if on {
         let add = "local function add(key, call, options) local ok, b = pcall(hl.bind, key, call, options); if ok then table.insert(LIQUIDNIX_KEYS, b) else error(key .. ' ' .. tostring(b)) end end; ";
-        let mut lines: Vec<String> = all().filter(|s| several || !s.id.starts_with("input-")).filter_map(|s| Some(key(s.id)).filter(|k| !k.is_empty()).map(|k| lua(s, &k, shell, lock, &page))).collect();
+        let mut lines: Vec<String> = all().filter(|s| (several || !s.id.starts_with("input-")) && !off(s.id)).filter_map(|s| Some(key(s.id)).filter(|k| !k.is_empty()).map(|k| lua(s, &k, shell, lock, &page))).collect();
         // The mouse: a Mac has nothing like it, and Meta and a click belong to the apps
         lines.extend([("272", "drag"), ("273", "resize")].map(|(b, does)| format!("add(\"CTRL + ALT + mouse:{b}\", hl.dsp.window.{does}(), {{ description = \"{MARK}Mouse\", mouse = true }})")));
         for some in lines.chunks(12) {
@@ -283,6 +385,14 @@ mod tests {
     fn meta_not_command() {
         assert_eq!(words("CTRL + ALT + SHIFT + SUPER + code:12"), "Control+Option+Shift+Meta+3");
         assert_eq!((words("SUPER"), words("SUPER + SPACE"), words("")), ("Meta".into(), "Meta+Space".into(), String::new()));
+    }
+    #[test]
+    fn those_from_before() {
+        let (problem, all) = listed("\nSUPER + Q\ton\t[Windows] close\nSUPER + 3\toff\tgo\nSUPER + Q\ton\tand tell\nnonsense\n");
+        assert_eq!((problem.as_str(), all.len()), ("", 2));
+        assert_eq!(all[0], Before { id: "SUPER + Q".into(), on: true, text: "[Windows] close, and tell".into() });
+        assert!(same("CTRL + code:12", "CTRL + 3") && same("SUPER + Tab", "SUPER + TAB") && same("SUPER + code:49", "SUPER + GRAVE") && !same("", "") && !same("SUPER + Q", "SUPER + W"));
+        assert_eq!((words("SUPER + SHIFT + SLASH"), words("SUPER + mouse:272"), words("SUPER + F4"), words("XF86AudioMute")), ("Meta+Shift+Slash".into(), "Meta+Click".into(), "Meta+F4".into(), "AudioMute".into()));
     }
     #[test]
     fn plain_letters_are_refused() {

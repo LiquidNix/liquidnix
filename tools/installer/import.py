@@ -77,7 +77,7 @@ def main():
         if not files.is_dir(): return 1
         made = Path(tmp) / 'made'; made.mkdir(); done = []
         with pool.ProcessPoolExecutor(2, initializer=use, initargs=(tmp,)) as p:
-            for f in pool.as_completed([p.submit(one, k, files, made) for k in sorted(kinds, key=lambda k: k not in ('icons', 'wallpapers'))]):   # the two long ones first, side by side
+            for f in pool.as_completed([p.submit(one, k, files, made) for k in sorted(kinds, key=lambda k: k not in ('icons', 'more-wallpapers'))]):   # the two long ones first, side by side
                 try: done.append(f.result())
                 except Exception as e: print(f'import: a kind was cut off: {e}', file=sys.stderr); continue
                 kind, n, wrong, took = done[-1]; print(f'  {kind}: ' + (f'FAILED, {wrong}' if wrong else f'{n} files in {took:.0f} s'), flush=True)

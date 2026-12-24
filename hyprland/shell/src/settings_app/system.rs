@@ -436,7 +436,21 @@ fn pictures() -> (Vec<String>, Vec<String>) {
         all.dedup();
         all
     };
-    (list(vec![crate::assets::path("wallpapers")]), list(vec![apps::data_home().join("backgrounds"), "/usr/share/backgrounds".into(), "/usr/share/wallpapers".into()]))
+    (once(list(["wallpapers", "more-wallpapers"].iter().flat_map(|f| crate::assets::all(f)).collect())), list(vec![apps::data_home().join("backgrounds"), "/usr/share/backgrounds".into(), "/usr/share/wallpapers".into()]))
+}
+/// The Mac's can be there twice, from two ways to get them. One of each name, and that with a dark one beside it.
+fn once(all: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for f in all {
+        let name = |f: &str| Path::new(f).file_name().map(|n| n.to_owned());
+        match out.iter_mut().find(|o| name(o) == name(&f)) {
+            Some(o) if crate::assets::dark_one(Path::new(o)).is_none() && crate::assets::dark_one(Path::new(&f)).is_some() => *o = f,
+            Some(_) => {}
+            None => out.push(f),
+        }
+    }
+    out.sort_by_key(|f| Path::new(f).file_name().map(|n| n.to_string_lossy().to_lowercase()));
+    out
 }
 /// Pictures below a folder, without the dark ones, which belong to another. A hundred are enough.
 fn find(dir: &Path, deep: usize, all: &mut Vec<String>) {

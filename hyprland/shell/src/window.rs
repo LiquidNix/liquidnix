@@ -390,7 +390,9 @@ impl<A: App> Host<A> {
             if self.high { self.window.unset_maximized() } else { self.window.set_maximized() }
         }
         if let (Some((manager, now)), Some(seat)) = (&mut self.inhibit, &self.seat) {
-            match (self.app.records(), now.is_some()) {
+            // Still until Control, Option and Meta are up: letting go of Meta alone would open the apps
+            let down = now.is_some() && self.keys.as_ref().is_some_and(|k| k.down & 0x4c != 0);
+            match (self.app.records() || down, now.is_some()) {
                 (true, false) => *now = Some(manager.inhibit_shortcuts(self.window.wl_surface(), seat, &self.queue, ())),
                 (false, true) => now.take().into_iter().for_each(|i| i.destroy()),
                 _ => {}

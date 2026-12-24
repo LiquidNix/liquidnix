@@ -20,9 +20,9 @@ KINDS={
  # Setup Assistant has the large pictures of light and dark, for the first start
  'settings':['SFSymbols\\.framework/Versions/A/Resources/CoreGlyphs(?:Private)?\\.bundle'+RES+'Assets\\.car','ExtensionKit/Extensions/(?:Appearance|DisplaysExt)\\.appex'+RES+'Assets\\.car','CoreServices/Setup Assistant\\.app'+RES+'Assets\\.car'],
  'wallpapers':['System/Library/Wallpapers/\\.default/DefaultAerial\\.jpg','NeptuneOneWallpaper\\.appex'+RES+'Tahoe(?:Light|Dark)\\.heic'],
- # Only taken when asked for: 260 MB
+ # 280 MB. A kind of its own, so that whoever has the others can fetch it alone
  'more-wallpapers':['System/Library/Desktop Pictures/[^/]+\\.heic'],
 }
-USUAL=[k for k in KINDS if k!='more-wallpapers']
+USUAL=list(KINDS)
 def kind(path): return [k for k,v in KINDS.items() if any(re.search('(?:^|/)?'+x+'$',path) for x in v)]
 if __name__=='__main__': print(one(*(x for v in KINDS.values() for x in v)))

@@ -10,4 +10,6 @@ Environment=LIQUIDNIX_SESSION=1
 ExecStart=/usr/bin/liquidnix-shell dock --installed liquidnix-finder liquidnix-apps firefox kitty
 Restart=always
 RestartSec=300ms
+# The apps that were opened with it live on when it ends or is started again
+KillMode=process
 Slice=session.slice

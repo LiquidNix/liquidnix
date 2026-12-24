@@ -31,6 +31,12 @@ hl.config({
     misc = { disable_hyprland_logo = true, disable_splash_rendering = true, disable_xdg_env_checks = true, force_default_wallpaper = 0, key_press_enables_dpms = true, mouse_move_enables_dpms = true },
     ecosystem = { no_update_news = true, no_donation_nag = true },
 })
+-- NVIDIA: after each picture Hyprland tells the driver that it no longer needs its buffers, and now and then a display then shows noise for a moment
+local nvidia = io.open("/proc/driver/nvidia/version")
+if nvidia then
+    nvidia:close()
+    if hl.get_config("debug.invalidate_buffers") ~= nil then hl.config({ debug = { invalidate_buffers = 0 } }) end -- an older Hyprland doesn't know it
+end
 hl.config({ input = dofile(here .. "keyboard.lua") }) -- Settings goes before it
 hl.monitor({ output = "", mode = "preferred", position = "auto", scale = "auto" })
 read(mine .. "monitors.lua") -- written by Settings
@@ -39,15 +45,18 @@ read(mine .. "monitors.lua") -- written by Settings
 hl.animation({ leaf = "monitorAdded", enabled = false })
 
 -- These two work even if nothing of ours starts. Everything else is in the shell's list of shortcuts, which people can change.
-hl.bind("CTRL + ALT + SHIFT + RETURN", hl.dsp.exec_cmd("${TERMINAL:-kitty}"), { description = "Terminal" })
-hl.bind("CTRL + ALT + DELETE", hl.dsp.exit(), { description = "End the session at once" })
+-- LIQUIDNIX_BASE: a shortcut of the person's previous configuration can take their place (shell/src/previous.lua).
+LIQUIDNIX_BASE = {
+    ["CTRL + ALT + SHIFT + RETURN"] = hl.bind("CTRL + ALT + SHIFT + RETURN", hl.dsp.exec_cmd("${TERMINAL:-kitty}"), { description = "Terminal" }),
+    ["CTRL + ALT + DELETE"] = hl.bind("CTRL + ALT + DELETE", hl.dsp.exit(), { description = "End the session at once" }),
+}
 for key, message in pairs({ XF86AudioRaiseVolume = "volume up", XF86AudioLowerVolume = "volume down", XF86AudioMute = "volume mute",
     XF86MonBrightnessUp = "brightness up", XF86MonBrightnessDown = "brightness down" }) do
-    hl.bind(key, hl.dsp.exec_cmd("liquidnix-shell msg " .. message), { locked = true, repeating = message ~= "volume mute" })
+    LIQUIDNIX_BASE[key:upper()] = hl.bind(key, hl.dsp.exec_cmd("liquidnix-shell msg " .. message), { locked = true, repeating = message ~= "volume mute" })
 end
 hl.bind("XF86PowerOff", hl.dsp.exec_cmd("liquidnix-shell msg do power")) -- the shell keeps logind from shutting down at once
 for key, command in pairs({ XF86AudioPlay = "play-pause", XF86AudioPause = "play-pause", XF86AudioNext = "next", XF86AudioPrev = "previous" }) do
-    hl.bind(key, hl.dsp.exec_cmd("playerctl " .. command), { locked = true })
+    LIQUIDNIX_BASE[key:upper()] = hl.bind(key, hl.dsp.exec_cmd("playerctl " .. command), { locked = true })
 end
 
 read(here .. "windows.lua")

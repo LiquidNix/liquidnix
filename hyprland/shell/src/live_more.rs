@@ -14,6 +14,8 @@ pub struct Desktops {
     pub all: Vec<(String, String, bool)>,
     /// The one that each display shows, and the title of its last window.
     pub shown: BTreeMap<String, (String, String)>,
+    /// The one that somebody works on, marked in the bar of every display.
+    pub now: String,
 }
 
 fn read(urgent: &mut Vec<String>) -> Desktops {
@@ -38,7 +40,8 @@ fn desktops(workspaces: &Value, monitors: &Value, asking: &[String]) -> Desktops
         let title = list.iter().find(|w| w.0 == id).map(|w| title(&text(&w.1["lastwindowtitle"]))).unwrap_or_default();
         Some((text(&m["name"]), (id, title)))
     });
-    Desktops { all, shown: shown.collect() }
+    let now = monitors.as_array().into_iter().flatten().find(|m| m["focused"] == true).and_then(|m| hypr::workspace(&m["activeWorkspace"])).unwrap_or_default();
+    Desktops { all, shown: shown.collect(), now }
 }
 /// Without the app's name, which the bar already has, and not longer than 50 letters, as in the Waybar theme.
 fn title(text: &str) -> String {

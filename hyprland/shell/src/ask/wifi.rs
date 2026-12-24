@@ -104,14 +104,14 @@ impl Wifi {
             }
         }
         let Some((_, device, point, safety)) = best else { return Ok(None) };
-        let mut known = None;
-        let settings = Proxy::new(&bus, NM, format!("{AT}/Settings"), "org.freedesktop.NetworkManager.Settings")?;
-        for path in settings.call::<_, _, Vec<OwnedObjectPath>>("ListConnections", &())? {
+        // Only those that this card can use: one can be kept for another card, or for a name that this one no longer has. Of several the one that worked last
+        let mut known: Option<(u64, OwnedObjectPath)> = None;
+        for path in proxy(&device, "org.freedesktop.NetworkManager.Device")?.get_property::<Vec<OwnedObjectPath>>("AvailableConnections").unwrap_or_default() {
             let Ok(s) = proxy(&path, "org.freedesktop.NetworkManager.Settings.Connection")?.call::<_, _, Settings>("GetSettings", &()) else { continue };
             let name = s.get("802-11-wireless").and_then(|w| w.get("ssid")).and_then(|v| Vec::<u8>::try_from(v.try_clone().ok()?).ok());
-            if name.is_some_and(|n| n == ssid.as_bytes()) {
-                known = Some(path);
-                break;
+            let last = s.get("connection").and_then(|c| c.get("timestamp")).and_then(|v| u64::try_from(v).ok()).unwrap_or(0);
+            if name.is_some_and(|n| n == ssid.as_bytes()) && known.as_ref().is_none_or(|k| k.0 < last) {
+                known = Some((last, path));
             }
         }
         let asked = Arc::new(AtomicBool::new(false));
@@ -121,9 +121,8 @@ impl Wifi {
             eprintln!("liquidnix-ask: {e}"); // it still joins, only the reason of a failure is less certain
         }
         drop(agents);
-        drop(settings);
         drop(root);
-        Ok(Some(Self { asked, ssid: ssid.into(), device, point, safety, known, bus }))
+        Ok(Some(Self { asked, ssid: ssid.into(), device, point, safety, known: known.map(|k| k.1), bus }))
     }
     pub fn known(&self) -> bool {
         self.known.is_some()

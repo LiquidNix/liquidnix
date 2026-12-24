@@ -19,7 +19,7 @@ networks='^(NetworkManager|iwd|systemd-networkd|dhcpcd(@.+)?|connman|netctl-auto
 
 apple=$R/var/lib/liquidnix/apple           # Apple's files, as `import` made them: one folder for each time, and a link "current"
 importer=/usr/share/liquidnix/import
-recipe=3                                   # goes up when `import` makes more out of Apple's files than before
+recipe=4                                   # goes up when `import` makes more out of Apple's files than before
 license=https://www.apple.com/legal/sla/docs/macOSTahoe.pdf
 repository=${LIQUIDNIX_REPOSITORY:-https://github.com/LiquidNix/liquidnix}    # every version is a tag there, v0.1.1
 
@@ -242,7 +242,7 @@ choose() {
     if [[ -z $macos ]]; then
         macos=no
         # --yes doesn't accept a license for anybody
-        [[ ( -e $apple/current && -z $again ) || -n $yes || ! -t 0 ]] || [[ $(ask "$(apple_question)" first "Download them from Apple (about 400 MB)" "Go without them. Later: liquidnix import") == second ]] || macos=download
+        [[ ( -e $apple/current && -z $again ) || -n $yes || ! -t 0 ]] || [[ $(ask "$(apple_question)" first "Download them from Apple ($(apple_size))" "Go without them. Later: liquidnix import") == second ]] || macos=download
     fi
 }
 # There is more to make than what is there, or it is 0.1.0, whose question suggested to go without them
@@ -250,8 +250,12 @@ apple_again() {
     if [[ -e $apple/current ]]; then [[ $(cat "$apple/current/RECIPE" 2> /dev/null || echo 1) -lt $recipe ]]
     else [[ $(version_now) == 0.1.0 ]]; fi
 }
+# The third recipe has everything but the Mac's other wallpapers: only they are fetched then, and put beside what is there
+only_wallpapers() { [[ $(cat "$apple/current/RECIPE" 2> /dev/null) == 3 && -s $apple/current/made.tsv ]] && ! awk -F'\t' '$3 != "" { bad = 1 } END { exit !bad }' "$apple/current/made.tsv"; }
+apple_size() { if only_wallpapers; then echo "about 280 MB"; else echo "about 670 MB"; fi; }
 apple_question() {
-    [[ -z $again || ! -e $apple/current ]] || echo "LiquidNix makes more out of Apple's files now than when they were fetched here, the icons in Settings for example."
+    if [[ -n $again ]] && only_wallpapers; then echo "All of the Mac's wallpapers can be here now, light and dark. Only they are fetched, the rest of Apple's files stays."
+    elif [[ -n $again && -e $apple/current ]]; then echo "LiquidNix makes more out of Apple's files now than when they were fetched here, the icons in Settings for example."; fi
     echo "LiquidNix can look exactly like macOS with Apple's own icons, font, symbols, sounds and wallpaper. They are not part of LiquidNix:"
     echo "this computer takes them out of Apple's macOS installer, straight from Apple's server. They belong to Apple and are under Apple's license,"
     echo "which allows them on Apple's computers only: $license"
@@ -337,7 +341,7 @@ show() {
     fi
     case $macos in
         no) if [[ -e $apple/current ]]; then note "Apple's files: they stay as they are"; else note "Apple's files: none. LiquidNix uses its own shapes and a free font. Later: liquidnix import"; fi ;;
-        download) note "Apple's files: about 400 MB from Apple's server at the end, and 50 MB stay in /var/lib/liquidnix/apple" ;;
+        download) note "Apple's files: $(apple_size) from Apple's server at the end, and they stay in /var/lib/liquidnix/apple" ;;
         *) note "Apple's files: out of $macos" ;;
     esac
     note "nothing in your home folder is changed, except new folders for LiquidNix"
@@ -654,14 +658,19 @@ install_all() {
 # import FILE|download: takes them out as this user, and root only puts the finished ones in their place. What was there before stays until then
 import() {
     title "Apple's files"
-    local source=$1 new=$cache/apple status=0
+    local source=$1 new=$cache/apple status=0 more=; ! only_wallpapers || more=more-wallpapers
     if [[ -n $dry ]]; then note "would: take them out of $source and put them into $apple"; return; fi
     [[ -r $importer/import.py ]] || { note "$importer is missing: this LiquidNix is too old"; return 1; }
     [[ $source != download ]] || source=$(python3 "$importer/import.py" --known | tail -1 | cut -f2)
     mkdir -p "$cache"; exec 8> "$cache/import.lock"; flock -n 8 || { note "this is running already"; return 1; }
     rm -rf "${new:?}" "${new:?}".half "${new:?}"-*     # of one that was killed
-    ICON=$importer/icon python3 "$importer/import.py" "$source" "$new" 2>&1 | tee -a "$log" | sed -u 's/^/  /' || true
+    ICON=$importer/icon python3 "$importer/import.py" "$source" "$new" $more 2>&1 | tee -a "$log" | sed -u 's/^/  /' || true
     [[ -s $new/BUILD ]] || return 1
+    if [[ -n $more ]]; then
+        [[ -d $new/$more ]] || return 1
+        cat "$apple/current/made.tsv" "$new/made.tsv" > "$new/made.new"; mv "$new/made.new" "$new/made.tsv"
+        cp -rn "$apple/current/." "$new/" || return 1
+    fi
     echo "$recipe" > "$new/RECIPE"
     # In our session there is a window and no terminal: only this step has the rights of root, and the desktop asks for the password
     if [[ -n $session ]]; then
@@ -818,7 +827,7 @@ case $what in
         if [[ -z $macos ]]; then
             [[ -z $yes ]] || die "--yes does not answer this one: --macos download does"
             [[ -t 0 ]] || die "nobody is here to answer. --macos download fetches them"
-            [[ $(ask "$(apple_question)" first "Download them from Apple (about 400 MB)" "No") == first ]] || { say "Nothing was changed."; exit 0; }
+            [[ $(ask "$(apple_question)" first "Download them from Apple ($(apple_size))" "No") == first ]] || { say "Nothing was changed."; exit 0; }
             macos=download
         fi
         [[ $macos != no ]] || exit 0

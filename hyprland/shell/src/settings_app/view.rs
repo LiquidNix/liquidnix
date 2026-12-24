@@ -297,8 +297,8 @@ impl View {
             Control::Turn(..) if !r.below.is_empty() => 51.,
             Control::Turn(..) => 36.,
             Control::Buttons(_) => 52.,
-            Control::Switch(_) | Control::Place(..) | Control::Tray(_) | Control::Shortcut(_) if !r.below.is_empty() => 51.,
-            Control::Switch(_) | Control::Tray(_) | Control::Shortcut(_) => 36.,
+            Control::Switch(_) | Control::Place(..) | Control::Tray(_) | Control::Shortcut(_) | Control::Before(..) if !r.below.is_empty() => 51.,
+            Control::Switch(_) | Control::Tray(_) | Control::Shortcut(_) | Control::Before(..) => 36.,
             Control::Slider { marks: 0, .. } => 38.,
             Control::Popup(..) | Control::Slider { .. } | Control::Place(..) => 37.,
             Control::Pictures(..) => 10. + 51. + 1. + 14. + 10.,
@@ -546,6 +546,7 @@ impl View {
             Control::Tiles(all, _) => (0..all.len()).find(|&i| Self::tile(i, at).has(q)).and_then(on),
             Control::Pair(..) => (0..2).find(|&i| Self::pair(i, at).grown(4.).has(q)).and_then(on),
             Control::Accent => (0..draw::ACCENTS.len()).find(|&i| { let c = Self::dot(i, at); (c.0 - q.0).hypot(c.1 - q.1) <= 12. }).and_then(on),
+            Control::Shortcut(_) | Control::Before(..) if rect(at.x + 10., at.y + 10., 16., 16.).grown(3.).has(q) => on(1),
             Control::Shortcut(id) if self.field(id, at).grown(3.).has(q) => on(0),
             Control::Reset(_) if Self::button(&r.title, at).has(q) => on(0),
             _ => None,
@@ -689,7 +690,7 @@ impl View {
                     self.sliding = Some((s, r, 0.));
                     return self.slide(s, r, p.0);
                 }
-                Control::Screens(_, _, true) => self.carried = Some((s, r, part, p, p)),
+                Control::Screens(all, _, _) if all.iter().filter(|s| s.mirrors.is_none()).count() > 1 && all.get(part).is_some_and(|s| s.mirrors.is_none()) => self.carried = Some((s, r, part, p, p)),
                 Control::Popup(..) | Control::Place(..) | Control::Choice(..) => {
                     self.pressed = None;
                     let row = &self.sections[s].rows[r];
@@ -721,15 +722,13 @@ impl View {
             self.pressed = None;
             return None;
         }
-        if let Some((s, r, i, from, _)) = self.carried.take() {
+        // Hardly moved it is a click, which chooses the display
+        if let Some((s, r, i, from, _)) = self.carried.take().filter(|c| (p.0 - c.3.0).hypot(p.1 - c.3.1) >= 4.) {
             self.pressed = None;
             let at = self.layout().1.into_iter().find(|q| (q.section, q.row) == (s, r))?.at;
             let Control::Screens(all, _, moves) = &self.sections[s].rows[r].control else { return None };
             let k = Self::screens(all, *moves, at).1;
             let by = ((p.0 - from.0) / k, (p.1 - from.1) / k);
-            if by.0.hypot(by.1) * k < 4. {
-                return None;
-            }
             let new = super::screens::place(all, i, (all[i].at.0 + by.0 as i32, all[i].at.1 + by.1 as i32));
             return (new != *all).then(|| Effect::Act(Act::Do(super::system::Job::Screens(new, false))));
         }
@@ -765,7 +764,8 @@ impl View {
                     self.values.insert(key, json!(on));
                     return Some(set(vec![(key, json!(on))]));
                 }
-                Control::Turn(_, act) | Control::Check(_, act) => return Some(Effect::Act(act.clone())),
+                Control::Shortcut(id) if part == 1 => return Some(set(vec![("keys.off", json!(shortcuts::turned(id)))])),
+                Control::Turn(_, act) | Control::Check(_, act) | Control::Before(_, _, act) => return Some(Effect::Act(act.clone())),
                 Control::Pick(on, act) => return (!on).then(|| Effect::Act(act.clone())),
                 Control::PlusMinus(plus, minus) => return if part == 0 { plus } else { minus }.clone().map(Effect::Act),
                 Control::Thing(t) => {
@@ -1134,6 +1134,11 @@ impl View {
             draw::fill(c, rect(WIDTH - 9., TOP + 2. + (room - h) * self.scroll / most, 7., h), 3.5, look.tertiary());
         }
     }
+    /// KeyboardShortcutRow's column of 30 with a check box, which turns a shortcut off and leaves its keys.
+    fn box_before(&self, c: &Context, p: &Place, at: Rect, on: bool) {
+        let down = self.pressed == Some(Hit::Control(p.section, p.row, 1)) && self.hover == self.pressed;
+        crate::controls::checkbox(c, self.look, (at.x + 10., at.y + 10.), "", on, crate::controls::State { pressed: down, ..Default::default() }, self.active);
+    }
     fn paint_row(&mut self, c: &Context, r: &Row, p: &Place) {
         let (look, at) = (self.look, p.at);
         let accent = if self.active { look.accent() } else { look.quaternary() };
@@ -1347,8 +1352,11 @@ impl View {
             Control::Screens(all, chosen, moves) => {
                 let (places, _) = Self::screens(all, *moves, at);
                 let file = settings::text("wallpaper.picture");
-                for (i, (s, place)) in all.iter().zip(&places).enumerate() {
-                    let held = self.carried.filter(|h| (h.0, h.1, h.2) == (p.section, p.row, i));
+                let held = |i: usize| self.carried.filter(|h| (h.0, h.1, h.2) == (p.section, p.row, i));
+                let mut order: Vec<_> = all.iter().zip(&places).enumerate().collect();
+                order.sort_by_key(|(i, _)| held(*i).is_some()); // above the others
+                for (i, (s, place)) in order {
+                    let held = held(i);
                     let r = held.map_or(*place, |h| place.moved(h.4.0 - h.3.0, h.4.1 - h.3.1));
                     if i == *chosen && all.len() > 1 {
                         draw::fill(c, r.grown(3.), 7., accent);
@@ -1455,8 +1463,15 @@ impl View {
                 shape(c, 0, round.0 - 4., round.1 - 5., look.label());
                 taken = 43. + w;
             }
+            Control::Before(words, on, _) => {
+                self.box_before(c, p, at, *on);
+                let w = draw::width(words, 13., "").ceil();
+                draw::text(c, words, 13., "", (RIGHT - w, at.y + 23.), None, if *on { look.label() } else { look.secondary() });
+                taken = w + 8.;
+            }
             Control::Shortcut(id) => {
                 let ((words, quiet), f) = (self.keys(id), self.field(id, at));
+                self.box_before(c, p, at, !shortcuts::off(id));
                 let waits = self.recording.is_some_and(|w| w.0 == *id);
                 if waits || self.hover == Some(Hit::Control(p.section, p.row, 0)) {
                     draw::fill(c, f, 6., look.quinary());
@@ -1533,7 +1548,7 @@ impl View {
                 if let Some(app) = file.strip_prefix("app:") { self.show_file(c, app, box_) } else if let Some(face) = file.strip_prefix("face:") { self.face(c, face, &r.title, box_) } else { picture(c, own.as_ref().unwrap_or(file), "", "@2x", box_); }
                 (at.x + 10. + size + if *size > 20. { 8. } else { 10. }, if matches!(&r.control, Control::Thing(t) if t.status.is_some()) { at.y + 23. } else if r.below.is_empty() { at.y + (at.h / 2.).floor() + 5. } else { at.y + 23. })
             }
-            None => (at.x + 10., if matches!(r.control, Control::Pair(..)) { at.y + (at.h / 2.).floor() + 5. } else { at.y + 23. }),
+            None => (at.x + if matches!(r.control, Control::Shortcut(_) | Control::Before(..)) { 40. } else { 10. }, if matches!(r.control, Control::Pair(..)) { at.y + (at.h / 2.).floor() + 5. } else { at.y + 23. }),
         };
         let room = at.x + at.w - 10. - taken - left;
         draw::text(c, &r.title, 13., "", (left, line), Some(room), look.label());

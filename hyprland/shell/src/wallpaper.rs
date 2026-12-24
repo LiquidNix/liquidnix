@@ -12,11 +12,7 @@ pub fn chosen(monitor: &str, dark: bool) -> Option<PathBuf> {
     let all = Some(settings::text("wallpaper.picture"));
     let macs = crate::assets::path("wallpapers/Tahoe.jpg");
     let picture = [own, all].into_iter().flatten().filter(|p| !p.is_empty()).map(PathBuf::from).chain([macs]).find(|p| p.is_file()).or_else(drawn)?;
-    Some(if dark { dark_one(&picture).unwrap_or(picture) } else { picture })
-}
-fn dark_one(p: &Path) -> Option<PathBuf> {
-    let name = format!("{} (dark).{}", p.file_stem()?.to_str()?, p.extension()?.to_str()?);
-    Some(p.with_file_name(name)).filter(|p| p.is_file())
+    Some(if dark { crate::assets::dark_one(&picture).unwrap_or(picture) } else { picture })
 }
 
 /// Without Apple's files: soft waves of blue, drawn once.
@@ -125,8 +121,8 @@ mod tests {
         for n in ["A.jpg", "A (dark).jpg", "B.png"] {
             fs::write(dir.join(n), "").unwrap();
         }
-        assert_eq!(dark_one(&dir.join("A.jpg")), Some(dir.join("A (dark).jpg")));
-        assert_eq!(dark_one(&dir.join("B.png")), None);
+        assert_eq!(crate::assets::dark_one(&dir.join("A.jpg")), Some(dir.join("A (dark).jpg")));
+        assert_eq!(crate::assets::dark_one(&dir.join("B.png")), None);
         paint(&dir.join("own.png")).unwrap();
         assert!(fs::metadata(dir.join("own.png")).unwrap().len() > 10_000);
         fs::remove_dir_all(dir).unwrap();

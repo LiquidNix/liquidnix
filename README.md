@@ -38,7 +38,8 @@ There are no Apple files in this repository, and there never will be. To look li
 | Menu bar, Dock, Spotlight, Control Center, notifications, lock screen, login screen | works |
 | Settings and a file manager of our own | works; pages without a meaning on a PC are left out |
 | Wi-Fi, USB disks, a second user | tried in virtual machines |
-| Bluetooth, sleep, battery, NVIDIA, several displays | built, never tried on real hardware |
+| NVIDIA, two displays | in use on one real computer |
+| Bluetooth, sleep, battery | built, never tried on real hardware |
 | CachyOS and others made from Arch | let in, not tried |
 | Real menus of apps in the menu bar | for apps that offer them; not tried with Flatpak or XWayland |
 | Other languages than English | not yet |

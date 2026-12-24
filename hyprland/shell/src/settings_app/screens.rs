@@ -192,7 +192,7 @@ pub fn place(all: &[Screen], which: usize, at: (i32, i32)) -> Vec<Screen> {
     let level = |v: i32, l: i32, from: i32, m: i32| {
         // At least a tenth of the edge has to touch
         let v = v.clamp(from - l + l / 10, from + m - l / 10);
-        let near = m / 12;
+        let near = m / 24;
         if (v - from).abs() < near { from } else if (v + l - from - m).abs() < near { from + m - l } else { v }
     };
     for (_, o) in all.iter().enumerate().filter(|(i, o)| *i != which && o.mirrors.is_none()) {

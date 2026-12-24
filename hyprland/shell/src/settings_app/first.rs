@@ -120,10 +120,15 @@ enum Part {
 
 /// Page::Icons's.
 const ICONS: (&str, &str, &str) = ("icons.glass", "Convert icons to Liquid Glass", "Apps you install later get the tile too. You can choose for each app in Settings");
-const SWITCHES: [(&str, &str, &str); 2] = [
+const SWITCHES: [(&str, &str, &str); 3] = [
     ("keys.on", "Use the shortcuts of the Mac", "Meta+Space for Spotlight, Meta+Tab for apps, Control+Up for all windows"),
     ("keys.apps", "Use Meta in apps", "Meta+C, V, X, Z, A, S and others do in every app what Control does"),
+    ("keys.previous", "Keep my Hyprland shortcuts", "Those you had before, too. Choose single ones in LiquidNix Settings"),
 ];
+/// Without the last one where there is nothing to keep.
+fn switches() -> &'static [(&'static str, &'static str, &'static str)] {
+    &SWITCHES[..if shortcuts::before_file().is_some() { 3 } else { 2 }]
+}
 /// What people from HyDE press, and our shortcut for the same.
 const WAS: [(&str, &str, &str); 6] =
     [("All apps", "Meta+A", "apps"), ("Terminal", "Meta+T", "terminal"), ("Clipboard history", "Meta+V", "clipboard"), ("Lock the screen", "Meta+L", "lock"), ("Tiled or floating", "Meta+W", "float"), ("All shortcuts", "Meta+/", "shortcuts")];
@@ -236,7 +241,7 @@ impl First {
         let mut all = match self.page() {
             Page::Keyboard => vec![(Part::List, self.list())],
             Page::Look => vec![(Part::Dark(false), self.picture(false)), (Part::Dark(true), self.picture(true))],
-            Page::Keys => (0..SWITCHES.len()).map(|i| { let r = self.row(i); (Part::Switch(i), rect(r.x + r.w - 46., r.y + 10., 36., 16.)) }).collect(),
+            Page::Keys => (0..switches().len()).map(|i| { let r = self.row(i); (Part::Switch(i), rect(r.x + r.w - 46., r.y + 10., 36., 16.)) }).collect(),
             Page::Icons => { let r = self.row(0); vec![(Part::Glass, rect(r.x + r.w - 46., r.y + 10., 36., 16.))] }
             Page::Hyde => vec![],
             Page::Apple => vec![(Part::License, self.license())],
@@ -427,7 +432,7 @@ impl First {
 }
 
 /// How the first line and what is under the license are said, on the page about Apple's files.
-const TERMS: &str = "They belong to Apple and are under Apple’s license, which allows them on Apple’s computers only. About 400 MB are downloaded, and nothing before you press Download.\n\nWithout them LiquidNix uses its own shapes and a free font. “liquidnix import” in a terminal gets them later, also out of an installer that you have.";
+const TERMS: &str = "They belong to Apple and are under Apple’s license, which allows them on Apple’s computers only. About 670 MB are downloaded, and nothing before you press Download.\n\nWithout them LiquidNix uses its own shapes and a free font. “liquidnix import” in a terminal gets them later, also out of an installer that you have.";
 
 fn said() -> PathBuf {
     over().with_file_name("import.txt")
@@ -523,7 +528,7 @@ impl App for First {
             Page::Keyboard => self.paint_list(c, active),
             Page::Look => [false, true].into_iter().for_each(|d| self.paint_picture(c, d, d == look.dark)),
             page @ (Page::Keys | Page::Icons) => {
-                let all = if page == Page::Keys { &SWITCHES[..] } else { &[ICONS] };
+                let all = if page == Page::Keys { switches() } else { &[ICONS] };
                 self.box_(c, rect(LEFT, top, WIDTH, 51. * all.len() as f64));
                 for (i, (key, name, below)) in all.iter().enumerate() {
                     let r = self.row(i);
@@ -645,7 +650,7 @@ mod tests {
     fn every_text_fits() {
         for p in [Page::Keyboard, Page::Look, Page::Keys, Page::Icons, Page::Hyde, Page::Apple] {
             let f = First { pages: vec![p], ..blank() };
-            let end = match p { Page::Keyboard => f.list().y + 220., Page::Look => f.picture(true).y + 183., Page::Keys => f.row(2).y, Page::Icons => f.row(1).y, Page::Hyde => f.inside() + 216., Page::Apple => f.license().y + 16. };
+            let end = match p { Page::Keyboard => f.list().y + 220., Page::Look => f.picture(true).y + 183., Page::Keys => f.row(SWITCHES.len()).y, Page::Icons => f.row(1).y, Page::Hyde => f.inside() + 216., Page::Apple => f.license().y + 16. };
             assert!(end < 537., "{p:?} ends at {end}");
         }
         for w in WAS {

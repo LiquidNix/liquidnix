@@ -8,6 +8,12 @@ fn places() -> Vec<PathBuf> {
         None => vec![crate::apps::data_home().join("liquidnix"), crate::apps::data_home().join("macosui"), "/var/lib/liquidnix/apple/current".into()],
     }
 }
+/// The picture for the dark look: "NAME (dark).jpg" beside it.
+#[allow(dead_code)]
+pub fn dark_one(p: &std::path::Path) -> Option<PathBuf> {
+    let name = format!("{} (dark).{}", p.file_stem()?.to_str()?, p.extension()?.to_str()?);
+    Some(p.with_file_name(name)).filter(|p| p.is_file())
+}
 /// The first place that has this file or folder; if none has, where it would be.
 pub fn path(name: impl AsRef<std::path::Path>) -> PathBuf {
     let all = places();

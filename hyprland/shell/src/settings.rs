@@ -32,6 +32,7 @@ pub const ALL: &[(&str, Kind)] = &[
     ("mouse.natural", Hypr("input:natural_scroll")),          // com.apple.swipescrolldirection
     ("mouse.scroll", Hypr("input:scroll_factor")),
     ("mouse.left_handed", Hypr("input:left_handed")),         // the primary button is the right one
+    ("mouse.focus", Hypr("input:follow_mouse")),              // the window below the mouse gets the keyboard, without a click
     ("trackpad.tap", Hypr("input:touchpad:tap_to_click")),
     ("trackpad.natural", Hypr("input:touchpad:natural_scroll")),
     ("trackpad.scroll", Hypr("input:touchpad:scroll_factor")),
@@ -98,6 +99,9 @@ pub const ALL: &[(&str, Kind)] = &[
     ("keys.on", Switch(false)),        // the shortcuts of shortcuts.rs
     ("keys.apps", Switch(false)),      // Meta+C in an app is Control+C
     ("keys.set", Text("")),            // those that were changed, a line for each: id=KEY
+    ("keys.off", Text("")),            // the ids of those that are off, a line for each; they keep their keys
+    ("keys.previous", Switch(false)),  // our own session: also those of the person's own Hyprland configuration
+    ("keys.previous.set", Text("")),   // what was changed there, a line for each: KEY=on or KEY=off
     // Ids of apps with an icon in the tray, a line for each. New ones come at the end by themselves
     ("tray.order", Text("")),
     ("tray.hidden", Text("")),

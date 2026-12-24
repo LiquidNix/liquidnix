@@ -43,6 +43,9 @@ fn same(a: &Value, b: &Value) -> bool {
 /// macOS' TiledWindowSpacing: 8, half of it on both sides between two windows.
 fn wanted(option: &str, v: Value, config: &Value) -> Option<Value> {
     let none = config.as_i64() == Some(0) || config.as_str().is_some_and(|c| c.split_whitespace().all(|n| n == "0"));
+    if let ("input:follow_mouse", Value::Bool(on)) = (option, &v) {
+        return Some(json!(if *on { 1 } else { 2 })); // 2: typing stays with the window that was clicked, scrolling goes to the one below the mouse
+    }
     match (option.starts_with("general:gaps_"), v) {
         (true, Value::Bool(true)) if none => Some(json!(if option.ends_with("_in") { "4 4 4 4" } else { "8 8 8 8" })),
         (_, Value::Null) | (true, Value::Bool(true)) => None,
@@ -105,6 +108,7 @@ mod tests {
         assert_eq!(table("general:gaps_in", &json!("5 4 3 2")), "{ general = { gaps_in = { top = 5, right = 4, bottom = 3, left = 2 } } }");
         assert_eq!(lua(&json!("zoom")), "\"zoom\"");
         assert_eq!((wanted("general:gaps_in", json!(true), &json!("0 0 0 0")), wanted("general:gaps_out", json!(true), &json!(0))), (Some(json!("4 4 4 4")), Some(json!("8 8 8 8"))));
+        assert_eq!((wanted("input:follow_mouse", json!(true), &json!(2)), wanted("input:follow_mouse", json!(false), &json!(1)), wanted("input:follow_mouse", Value::Null, &json!(1))), (Some(json!(1)), Some(json!(2)), None));
         assert_eq!((wanted("general:gaps_in", json!(true), &json!("5 5 5 5")), wanted("general:gaps_in", json!(false), &json!("5 5 5 5"))), (None, Some(json!("0 0 0 0"))));
     }
 }

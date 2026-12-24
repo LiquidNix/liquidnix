@@ -194,7 +194,7 @@ enum Content {
     Symbol(Living<Name>, f64),
     Clock(String),
     Battery(Battery, bool),
-    /// The desktops, and which one this display shows.
+    /// The desktops, and which one is in use, on whichever display.
     Desktops(Vec<(String, String, bool)>, String),
     Title(String),
     /// With its size and its opacity.
@@ -348,7 +348,7 @@ impl Bars {
             "gpu-temperature" => Content::Reading("display", 21., format!("{}°", self.live.graphics?), "00°"),
             "updates" => Content::Reading("updates", 17., self.live.updates?.to_string(), "0"),
             "brightness" => Content::Reading("brightness", 18., format!("{}%", self.live.brightness?), "00%"),
-            "workspaces" => Content::Desktops(Some(self.live.desktops.all.clone()).filter(|a| !a.is_empty())?, self.live.desktops.shown.get(monitor).map(|s| s.0.clone()).unwrap_or_default()),
+            "workspaces" => Content::Desktops(Some(self.live.desktops.all.clone()).filter(|a| !a.is_empty())?, self.live.desktops.now.clone()),
             "window" => Content::Title(self.live.desktops.shown.get(monitor).map(|s| s.1.clone()).filter(|t| !t.is_empty())?),
             "privacy" => Content::Dot(self.light.shown?, self.light.springs?.0.x, self.light.springs?.1.x),
             // "bars" chooses among HyDE's layouts for Waybar and would start it beside this bar

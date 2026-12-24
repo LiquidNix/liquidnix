@@ -47,6 +47,7 @@ pub fn title(id: &str, now: &System) -> String {
         Some(("displays", "arrange")) => return "Arrange Displays".into(),
         Some(("date", place)) => return if place == "zone" { "Time Zone".into() } else { place.trim_start_matches("zone:").replace('_', " ") },
         Some(("login", "add")) => return "Open at Login".into(),
+        Some(("shortcuts", _)) => return "Your Hyprland Shortcuts".into(),
         Some(("keyboard", "add")) => return "Add Input Source".into(),
         Some(("keyboard", _)) => return "Input Sources".into(),
         Some(("users", "new")) => return "New User".into(),
@@ -126,8 +127,10 @@ pub enum Control {
     Place(&'static str, Option<&'static str>),
     /// An app in the tray.
     Tray(String),
-    /// Its id. A click waits for the new keys.
+    /// Its id. A click on the box turns it on or off, two on the keys wait for new ones.
     Shortcut(&'static str),
+    /// One of the configuration from before: its keys, whether it is on, and what a click on the box does.
+    Before(String, bool, Act),
     /// Takes these settings back.
     Reset(&'static [&'static str]),
     /// Words that can't be changed.
@@ -232,6 +235,7 @@ pub fn value(key: &str) -> Value {
     match settings::kind(key) {
         Some(Kind::Hypr(options)) if v.is_null() => match options::current(options.split(' ').next().unwrap_or_default()) {
             Some(Value::String(gaps)) if key == "window.margins" => json!(gaps.split(' ').any(|n| n != "0")),
+            Some(way) if key == "mouse.focus" => json!(way.as_i64() == Some(1)),
             v => v.unwrap_or(Value::Null),
         },
         _ => v,
@@ -259,7 +263,7 @@ pub fn has_trackpad() -> bool {
     hypr::json("devices")["mice"].as_array().into_iter().flatten().any(|m| m["name"].as_str().is_some_and(|n| n.contains("touchpad") || n.contains("trackpad")))
 }
 
-const MOUSE: &[&str] = &["mouse.speed", "mouse.natural", "mouse.scroll", "mouse.left_handed"];
+const MOUSE: &[&str] = &["mouse.speed", "mouse.natural", "mouse.scroll", "mouse.left_handed", "mouse.focus"];
 const TRACKPAD: &[&str] = &["trackpad.tap", "trackpad.natural", "trackpad.scroll", "trackpad.two_fingers"];
 const KEYBOARD: &[&str] = &["keyboard.rate", "keyboard.delay", "keyboard.layouts", "keyboard.variants", "keyboard.switch"];
 
@@ -403,13 +407,23 @@ pub fn sections(id: &str, now: &System) -> Vec<Section> {
             Section { title: "Text Input".into(), rows: vec![row("Input Sources", Control::Link("keyboard:".into(), super::general::sources(&given("keyboard.layouts", "input:kb_layout"), &given("keyboard.variants", "input:kb_variant")).iter().map(|l| super::general::layout_name(l)).collect::<Vec<_>>().join(", ")))], ..Default::default() },
             reset(KEYBOARD),
         ],
+        "shortcuts" if id.contains(':') => before(),
         "shortcuts" => {
+            let mut rows = vec![
+                switch("Use these shortcuts", "keys.on"),
+                Row { below: "Meta+C, V, X, Z, A, S and others, as Control does".into(), ..switch("Use Meta in apps", "keys.apps") },
+            ];
+            let kept = settings::on("keys.previous");
+            if shortcuts::before_file().is_some() {
+                rows.push(Row { below: "Those of ~/.config/hypr/hyprland.lua, beside these".into(), ..switch("Keep my Hyprland shortcuts", "keys.previous") });
+                if kept {
+                    let all = shortcuts::before().1;
+                    rows.push(row("Your Hyprland shortcuts", Control::Link("shortcuts:before".into(), format!("{} of {} on", all.iter().filter(|b| b.on).count(), all.len()))));
+                }
+            }
             let mut all = vec![
                 Section {
-                    rows: vec![
-                        switch("Use these shortcuts", "keys.on"),
-                        Row { below: "Meta+C, V, X, Z, A, S and others, as Control does".into(), ..switch("Use Meta in apps", "keys.apps") },
-                    ],
+                    rows,
                     footer: if shortcuts::ready() { "While on, they replace the same keys of your Hyprland configuration." } else { "They need the newest version of our plugin, which is not running." }.into(),
                     ..Default::default()
                 },
@@ -419,9 +433,17 @@ pub fn sections(id: &str, now: &System) -> Vec<Section> {
                     below: shortcuts::twin(s.id).map_or(String::new(), |t| format!("Also used by “{t}”")),
                     ..row(s.title, Control::Shortcut(s.id))
                 }).collect();
+                if n == 0 {
+                    let off = |ids: String| Act::Set(vec![("keys.off", json!(ids))]);
+                    let mut buttons = vec![("Turn All On".to_string(), off(String::new())), ("Turn All Off".into(), off(shortcuts::all().map(|s| s.id).collect::<Vec<_>>().join("\n")))];
+                    if kept {
+                        buttons.push(("Only Unused Keys".into(), off(shortcuts::only_free(&shortcuts::before().1))));
+                    }
+                    all.push(Section { rows: vec![row("", Control::Buttons(buttons))], bare: true, ..Default::default() });
+                }
                 all.push(Section { title: title.to_string(), about: if n == 0 { "To change a shortcut, double click the key combination, and then type the new keys.".into() } else { String::new() }, rows, footer: if *title == "Windows" { "Control+Option and the mouse moves a window, the right button resizes it." } else { "" }.into(), ..Default::default() });
             }
-            all.push(Section { rows: vec![row("Restore Defaults", Control::Reset(&["keys.set"]))], ..Default::default() });
+            all.push(Section { rows: vec![row("Restore Defaults", Control::Reset(&["keys.set", "keys.off"]))], ..Default::default() });
             all
         }
         "mouse" => vec![
@@ -432,6 +454,11 @@ pub fn sections(id: &str, now: &System) -> Vec<Section> {
                     slider("Scrolling speed", "mouse.scroll", (0.2, 3.), ("Slow", "Fast"), 8),
                     popup("Primary button", "mouse.left_handed", &[("Left", json!(false)), ("Right", json!(true))]),
                 ],
+                ..Default::default()
+            },
+            Section {
+                rows: vec![Row { below: "The window below the pointer gets the keyboard, without a click".into(), ..switch("Focus follows the mouse", "mouse.focus") }],
+                footer: "The menu bar then also changes to that window’s app on the way up to it.".into(),
                 ..Default::default()
             },
             reset(MOUSE),
@@ -885,6 +912,34 @@ fn displays(now: &System, which: &str) -> Vec<Section> {
         buttons.insert(0, ("Arrange…".to_string(), Act::Open("displays:arrange".into())));
     }
     out.push(Section { rows: vec![row("", Control::Buttons(buttons))], bare: true, ..Default::default() });
+    out
+}
+/// The shortcuts of the person's own Hyprland configuration, by the heading that some give them in brackets: "[Launcher|Apps] terminal emulator".
+fn before() -> Vec<Section> {
+    let (problem, all) = shortcuts::before();
+    let set = |ids: &[String], on: bool| Act::Set(vec![("keys.previous.set", json!(shortcuts::before_with(ids, on)))]);
+    let ids: Vec<String> = all.iter().map(|b| b.id.clone()).collect();
+    let mut out = vec![Section {
+        title: "From ~/.config/hypr/hyprland.lua".into(),
+        about: "The file is only read, and everything else in it stays out of LiquidNix.".into(),
+        rows: vec![row("", Control::Buttons(vec![("Turn All On".into(), set(&ids, true)), ("Turn All Off".into(), set(&ids, false))]))],
+        footer: if !problem.is_empty() { format!("Not all of the file could be read: {problem}") } else if all.is_empty() { "There are no shortcuts in it.".into() } else { String::new() },
+        bare: true, ..Default::default()
+    }];
+    let mut groups: Vec<(String, Vec<Row>)> = vec![];
+    for b in &all {
+        let (group, name) = b.text.strip_prefix('[').and_then(|t| t.split_once(']')).map_or(("Shortcuts".to_string(), b.text.as_str()), |(g, n)| (g.replace('|', ", "), n.trim()));
+        let mut letters = name.chars();
+        let name = letters.next().map_or("No description".to_string(), |l| l.to_uppercase().chain(letters).collect());
+        // Ours goes first where both have the same keys
+        let above = settings::on("keys.on").then(|| shortcuts::above(&b.id)).flatten().filter(|_| b.on);
+        let one = Row { below: above.map_or(String::new(), |s| format!("“{}” of LiquidNix has these keys", s.title)), ..row(&name, Control::Before(shortcuts::words(&b.id), b.on, set(std::slice::from_ref(&b.id), !b.on))) };
+        match groups.iter_mut().find(|g| g.0 == group) {
+            Some(g) => g.1.push(one),
+            None => groups.push((group, vec![one])),
+        }
+    }
+    out.extend(groups.into_iter().map(|(title, rows)| Section { title, rows, ..Default::default() }));
     out
 }
 /// Beside the others again, at the right.
