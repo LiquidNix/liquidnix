@@ -1082,6 +1082,7 @@ impl State {
         let keep = |pins: &mut Vec<String>, apps: &[App]| pins.retain(|p| apps::find(apps, p).id != id);
         if drag.removes() || drag.binned {
             drag.end = Some((Instant::now(), End::Gone(here)));
+            apps::play("poof item off dock.aif");
             keep(&mut self.docks.pins, &self.apps);
             apps::save_pins(&self.docks.pins);
             self.docks.room(None);

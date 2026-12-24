@@ -5,6 +5,7 @@ mod apps;
 mod assets;
 mod bar;
 mod capture;
+mod change;
 #[allow(dead_code)]
 mod controls;
 mod control;
@@ -293,6 +294,7 @@ pub struct State {
     notes: Notes,
     banners: Option<(Overlay, f64)>,
     banner_timer: Option<RegistrationToken>,
+    hold_timer: Option<RegistrationToken>,
     hud: Option<Hud>,
     dim: Option<idle::Dim>,
     bus: Option<zbus::blocking::Connection>,
@@ -437,6 +439,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         notes: Notes::default(),
         banners: None,
         banner_timer: None,
+        hold_timer: None,
         hud: None,
         dim: None,
         bus: None,
@@ -1014,7 +1017,13 @@ impl State {
             Action::Quit(id) => self.quit(id),
             Action::EmptyTrash => {
                 let done = self.sender.clone();
-                std::thread::spawn(move || drop(done.send(Event::Emptied(trash::empty()))));
+                std::thread::spawn(move || {
+                    let left = trash::empty();
+                    if left.is_empty() {
+                        apps::play(apps::EMPTIED);
+                    }
+                    let _ = done.send(Event::Emptied(left));
+                });
             }
             Action::Eject(disk, force) => {
                 let events = self.sender.clone();
@@ -1149,6 +1158,9 @@ impl State {
                     self.notes.shut();
                 }
                 let show = (!settings::on("focus.on") || note.critical) && !center && !settings::listed("notifications.center", &app);
+                if show && note.sound {
+                    apps::alert();
+                }
                 self.notes.add(*note, show);
                 if show {
                     self.hud = None; // they share the same corner
@@ -1506,6 +1518,9 @@ impl State {
             let _ = self.jobs.send(Job::Run(c.into()));
             let _ = self.jobs.send(Job::Poll);
         };
+        if let (Part::Previous | Part::Next, Some(Modal { popup: Popup::Control(panel), .. })) = (part, &mut self.modal) {
+            panel.bounce(part);
+        }
         let s = &mut self.status;
         match part {
             Part::Wifi => {
@@ -1541,6 +1556,10 @@ impl State {
                 // After the panel is gone. The picture goes to the clipboard, like Control-Shift-Meta-4.
                 return apps::spawn(&format!("sleep .2; {} capture part copy", apps::own_program()));
             }
+            Part::Edit => {
+                self.close_popup();
+                return apps::spawn(&bar::settings_command("control-center"));
+            }
             Part::Previous => run("playerctl previous"),
             Part::PlayPause => {
                 s.media.iter_mut().for_each(|m| m.playing = !m.playing);
@@ -1568,6 +1587,22 @@ impl State {
             }
         }
         self.dirty();
+    }
+
+    /// A round button of Control Center that is held opens its module.
+    fn hold_control(&mut self) {
+        if let Some(t) = self.hold_timer.take() {
+            self.events.remove(t);
+        }
+        let timer = self.events.insert_source(Timer::from_duration(Duration::from_secs_f64(control::HOLD)), |_, _, state| {
+            state.hold_timer = None;
+            let Some(Modal { popup: Popup::Control(panel), .. }) = &mut state.modal else { return TimeoutAction::Drop };
+            if let Some(list) = panel.held_long() {
+                state.control(list, draw::Rect::default(), (0., 0.));
+            }
+            TimeoutAction::Drop
+        });
+        self.hold_timer = timer.ok();
     }
 
     /// A module of Control Center opens into its list.
@@ -1640,7 +1675,8 @@ impl State {
                     Popup::Switcher(s) => s.point(size, at),
                     Popup::Center if self.notes.drag(at).is_some() => Outcome::Redraw,
                     Popup::Center => if self.notes.point(size, top, true, Some(at)) { Outcome::Redraw } else { Outcome::Nothing },
-                    Popup::Control(panel) => if panel.point(size, top, at) { Outcome::Redraw } else { Outcome::Nothing },
+                    Popup::Control(panel) if panel.is_open() => if panel.point(size, top, at) { Outcome::Redraw } else { Outcome::Nothing },
+                    Popup::Control(panel) => if panel.point_modules(&self.status, size, top, Some(at)) { Outcome::Redraw } else { Outcome::Nothing },
                 }
             }
             (PointerEventKind::Release { .. }, Popup::Menu(menu) | Popup::Bar(menu, ..)) => menu.release(size, at, now),
@@ -1648,6 +1684,16 @@ impl State {
                 panel.release();
                 Outcome::Redraw
             }
+            (PointerEventKind::Release { button: LEFT, .. }, Popup::Control(panel)) => {
+                if let Some(click) = panel.let_go_row(size, top, at) {
+                    return self.in_list(click, at);
+                }
+                match panel.let_go() {
+                    Some((part, area)) => return self.control(part, area, at),
+                    None => Outcome::Redraw,
+                }
+            }
+            (PointerEventKind::Leave { .. }, Popup::Control(panel)) if m.drag.is_none() => if panel.point_modules(&self.status, size, top, None) { Outcome::Redraw } else { Outcome::Nothing },
             (PointerEventKind::Release { .. }, Popup::Center) => match self.notes.let_go(size, top, true, at) {
                 Some(c) => return self.note_click(c, at),
                 None => Outcome::Nothing,
@@ -1663,16 +1709,21 @@ impl State {
                 Popup::Spotlight(s) => s.click(size, at, &self.apps),
                 Popup::Switcher(s) => s.click(size, at),
                 Popup::Alert(a) => a.press(at),
-                Popup::Control(panel) if panel.is_open() => match panel.click(size, top, at) {
-                    Some(click) => return self.in_list(click, at),
-                    None => {
+                Popup::Control(panel) if panel.is_open() => {
+                    if !panel.press_row(size, top, at) {
                         panel.back();
                         m._open = None;
+                    }
+                    Outcome::Redraw
+                }
+                Popup::Control(panel) => match control::hit(&self.status, size, top, at) {
+                    Some((part, area)) if part.is_slider() => return self.control(part, area, at),
+                    Some((part, area)) => {
+                        if panel.press(part, area, at) {
+                            self.hold_control();
+                        }
                         Outcome::Redraw
                     }
-                },
-                Popup::Control(_) => match control::hit(&self.status, size, top, at) {
-                    Some((part, area)) => return self.control(part, area, at),
                     None => Outcome::Close,
                 },
                 Popup::Center if self.notes.grab(size, top, true, at) => Outcome::Nothing,

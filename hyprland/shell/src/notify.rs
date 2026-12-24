@@ -27,6 +27,8 @@ pub struct Note {
     /// Milliseconds; 0 stays until closed.
     pub timeout: u64,
     pub progress: Option<f64>,
+    /// The app asks for a sound, and doesn't make its own.
+    pub sound: bool,
 }
 
 struct Server {
@@ -46,7 +48,7 @@ impl Server {
         let _ = self.events.send(Event::CloseNote(id));
     }
     fn get_capabilities(&self) -> Vec<&str> {
-        vec!["actions", "body", "icon-static", "persistence"]
+        vec!["actions", "body", "icon-static", "persistence", "sound"]
     }
     fn get_server_information(&self) -> (&str, &str, &str, &str) {
         ("liquidnix", "liquidnix", env!("CARGO_PKG_VERSION"), "1.2")
@@ -78,6 +80,7 @@ fn note(id: u32, app: String, icon: String, title: String, body: String, actions
         transient: truth("transient") || hints.contains_key("x-canonical-private-synchronous"),
         timeout: match timeout { _ if critical && timeout <= 0 => 0, t if t < 0 => 5000, t => t as u64 },
         progress: number("value").map(|v| (v / 100.).clamp(0., 1.)),
+        sound: !truth("suppress-sound") && ["sound-name", "sound-file"].iter().any(|k| hints.contains_key(*k)),
     }
 }
 
@@ -912,7 +915,7 @@ mod tests {
     }
 
     fn note(id: u32, app: &str, transient: bool, timeout: u64) -> Note {
-        Note { id, app: app.into(), icon: String::new(), image: None, title: "t".into(), body: String::new(), actions: vec![], critical: false, transient, timeout, progress: None }
+        Note { id, app: app.into(), icon: String::new(), image: None, title: "t".into(), body: String::new(), actions: vec![], critical: false, transient, timeout, progress: None, sound: false }
     }
     fn shown(n: &Notes) -> Vec<u32> {
         n.places(30., false).iter().map(|p| if let Key::Card(id) = p.key { id } else { 0 }).collect()

@@ -26,7 +26,7 @@ prepare() {
 build() {
     cd liquidnix/hyprland
     # No more network from here on
-    ( cd shell && CARGO_TARGET_DIR=$PWD/target cargo build --frozen --release --bins ) &
+    ( cd shell && CARGO_TARGET_DIR=$PWD/target cargo build --frozen --release --bins --no-default-features ) &
     make -C plugin -j4
     make -C login
     gcc -O3 -ffast-math -o icon ../tools/installer/icon.c $(pkg-config --cflags --libs librsvg-2.0) -lm

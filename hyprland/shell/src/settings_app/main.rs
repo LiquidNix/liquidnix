@@ -188,6 +188,8 @@ impl Settings {
         for (key, value) in std::mem::take(&mut self.late) {
             if let Err(e) = settings::set(key, value) {
                 eprintln!("liquidnix-settings: {e}");
+            } else if key == "sound.alert" {
+                apps::alert(); // so that people hear what they choose
             }
         }
         if let Some(job) = self.later.take() {

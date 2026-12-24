@@ -49,6 +49,10 @@ There are no Apple files in this repository, and there never will be. To look li
 
 If an AI helps you with your computer, point it to [AGENTS.md](AGENTS.md).
 
+## Use of AI
+
+AI helped with the reverse engineering, and with working out the secret recipe behind Apple's Liquid Glass.
+
 ## License
 
 GPL-3.0, see [LICENSE](LICENSE).

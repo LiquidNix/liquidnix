@@ -30,12 +30,25 @@ name = "liquidnix-finder"
 path = "src/finder/main.rs"
 
 [[bin]]
+name = "liquidnix-continuity"
+path = "src/continuity/main.rs"
+required-features = ["continuity"]
+
+[[bin]]
+name = "liquidnix-airdrop"
+path = "src/airdrop/main.rs"
+required-features = ["continuity"]
+
+[[bin]]
 name = "liquidnix-music"
 path = "src/music/main.rs"
 required-features = ["music"] # begun, but not for a release yet: cargo build --features music
 
 [features]
+default = ["continuity"]
 music = []
+# Handoff, Universal Clipboard and AirDrop. Built here, but not in a release yet: a package is built with --no-default-features
+continuity = ["dep:x25519-dalek", "dep:ed25519-dalek", "dep:chacha20poly1305", "dep:aes-gcm", "dep:aes", "dep:hkdf", "dep:sha2", "dep:getrandom"]
 
 [dependencies]
 cairo-rs = { version = "0.22", features = ["png"] }
@@ -50,6 +63,17 @@ wayland-protocols-plasma = { version = "0.3", features = ["client"] }
 zbus = "5"
 enumflags2 = "0.7"
 rustix = { version = "1", features = ["fs", "event"] }
+# Continuity's pairing and Handoff's keys (src/continuity)
+x25519-dalek = { version = "2", features = ["static_secrets"], optional = true }
+ed25519-dalek = { version = "2", optional = true }
+chacha20poly1305 = { version = "0.10", optional = true }
+aes-gcm = { version = "0.10", optional = true }
+aes = { version = "0.8", optional = true }
+hkdf = { version = "0.12", optional = true }
+sha2 = { version = "0.10", optional = true }
+plist = "1"
+base64 = "0.22"
+getrandom = { version = "0.3", optional = true }
 
 [dev-dependencies]
 wayland-protocols-misc = { version = "0.3", features = ["client"] }

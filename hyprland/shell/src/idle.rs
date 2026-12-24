@@ -125,7 +125,7 @@ pub fn watch_battery(events: Sender<Event>) {
                     critical: true,
                     transient: false,
                     timeout: 0,
-                    progress: None,
+                    progress: None, sound: true,
                 })));
                 if level == 3 {
                     // Time to find the cable

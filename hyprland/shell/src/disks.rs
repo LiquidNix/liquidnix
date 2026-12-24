@@ -126,7 +126,7 @@ fn follow(events: &Sender<Event>) -> zbus::Result<()> {
                 critical: false,
                 transient: false,
                 timeout: 5000,
-                progress: None,
+                progress: None, sound: true,
             })));
         }
         before.clone_from(&disks);

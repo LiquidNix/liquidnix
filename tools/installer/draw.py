@@ -37,7 +37,11 @@ def fonts(files, out):
 
 
 def sounds(files, out):
-    for n in 'Screen Capture.aif', 'Grab.aif', 'Volume Mount.aif', 'Volume Unmount.aif', 'volume.aiff': shutil.copyfile(find(files, '/' + n), out / n)
+    for n in 'Screen Capture.aif', 'Grab.aif', 'Volume Mount.aif', 'Volume Unmount.aif', 'volume.aiff', 'drag to trash.aif', 'poof item off dock.aif', 'empty trash.aif', 'move to trash.aif', 'media_handoff.caf', 'Invitation.aiff':
+        shutil.copyfile(find(files, '/' + n), out / n)
+    # What people choose as the alert sound
+    for f in files.iterdir():
+        if 'System__Library__Sounds__' in f.name: shutil.copyfile(f, out / f.name.split('__')[-1])
 
 
 # ---- photographs ----

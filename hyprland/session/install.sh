@@ -26,6 +26,9 @@ for f in nm-applet blueman; do install -Dm644 "$here/not-here.conf" "$to/usr/lib
 for f in hyde-config hyde-ipc noctalia noctalia-shell waybar dunst mako swaync hypridle hyprpaper hyprpolkitagent hyprsunset; do install -Dm644 "$here/not-here.conf" "$to/usr/lib/systemd/user/$f.service.d/liquidnix.conf"; done
 install -Dm644 "$here/liquidnix.desktop" "$to/usr/share/wayland-sessions/liquidnix.desktop"
 for f in liquidnix-settings liquidnix-about liquidnix-finder liquidnix-welcome; do install -Dm644 "$here/$f.desktop" "$to/usr/share/applications/$f.desktop"; done
+# Handoff and AirDrop, where they were built: a release doesn't have them yet
+for p in liquidnix-continuity liquidnix-airdrop; do [ ! -f "$from/shell/target/release/$p" ] || install -Dm755 "$from/shell/target/release/$p" "$to/usr/bin/$p"; done
+[ ! -f "$here/liquidnix-airdrop.desktop" ] || install -Dm644 "$here/liquidnix-airdrop.desktop" "$to/usr/share/applications/liquidnix-airdrop.desktop"
 # Folders open in our Finder in our session only, until people choose another program
 install -Dm644 "$here/liquidnix-mimeapps.list" "$to/usr/share/applications/liquidnix-mimeapps.list"
 for f in LiquidNix LiquidNix-dark; do install -Dm644 "$here/themes/$f.css" "$to/usr/share/themes/$f/gtk-3.0/gtk.css"; done

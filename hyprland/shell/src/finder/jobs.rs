@@ -96,6 +96,11 @@ fn run(job: Job, bin: &Bin, stop: &AtomicBool, say: &dyn Fn(Say) -> bool) {
         say, stop, title, many: items.len() > 1, always: None, all: if weigh { files::weigh(items) } else { 1 }, went: 0, since: Instant::now(), told: Instant::now(),
     };
     let mut named = false;
+    let sound = match job {
+        Job::Trash(_) => Some(crate::apps::TRASHED),
+        Job::Duplicate(_) | Job::Paste(..) | Job::Bring(..) => Some(crate::apps::COPIED),
+        _ => None,
+    };
     let done = match job {
         Job::Copy(items) => {
             if let Err(e) = clipboard::copy(&items) {
@@ -119,6 +124,9 @@ fn run(job: Job, bin: &Bin, stop: &AtomicBool, say: &dyn Fn(Say) -> bool) {
         }
         Job::Empty => {
             let failed = crate::trash::empty();
+            if failed.is_empty() {
+                crate::apps::play(crate::apps::EMPTIED);
+            }
             if let Some(f) = failed.first() {
                 say(Say::Trouble("Some items in the Trash could not be removed.".into(), f.clone()));
             }
@@ -189,6 +197,9 @@ fn run(job: Job, bin: &Bin, stop: &AtomicBool, say: &dyn Fn(Say) -> bool) {
         places.truncate(1);
     }
     let trouble = done.trouble.take();
+    if let Some(s) = sound.filter(|_| trouble.is_none() && !done.steps.is_empty()) {
+        crate::apps::play(s);
+    }
     if !done.steps.is_empty() {
         let mut all = DONE.lock().unwrap();
         all.0.push(done);

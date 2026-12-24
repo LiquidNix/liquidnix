@@ -9,7 +9,7 @@ KINDS={
  'fonts':['System/Library/Fonts/(?:SFNS|SFNSMono)\\.ttf','System/Library/Fonts/ADTNumeric\\.ttc'],
  'window-buttons':['PrivateFrameworks/DesignLibrary\\.framework/Versions/A/Resources/Assets\\.car'],
  'symbols':['SFSymbols\\.framework/Versions/A/Resources/CoreGlyphs(?:Private)?\\.bundle'+RES+'Assets\\.car','CoreServices/ControlCenter\\.app'+RES+'Assets\\.car'],
- 'sounds':['SystemSounds/system/(?:Screen Capture|Grab|Volume Mount|Volume Unmount)\\.aif','BezelServices\\.loginPlugin'+RES+'volume\\.aiff'],
+ 'sounds':['SystemSounds/(?:system/(?:Screen Capture|Grab|Volume Mount|Volume Unmount)|dock/[^/]+|finder/[^/]+)\\.aif','SystemSounds/system/media_handoff\\.caf','System/Library/Sounds/[^/]+\\.aiff','CoreServices/Finder\\.app'+RES+'Invitation\\.aiff','BezelServices\\.loginPlugin'+RES+'volume\\.aiff'],
  'user-pictures':['Library/User Pictures/[^/]+/[^/]+\\.heic'],
  'dialogs':['CoreWLANKit\\.framework/Versions/A/Resources/Assets\\.car','BluetoothUIServer\\.app'+RES+'BluetoothIcon\\.png','CoreTypes\\.bundle'+RES+'Assets\\.car','IOStorageFamily\\.kext'+RES+'Removable\\.icns',
     'CoreTypes\\.bundle'+RES+one('com\\.apple\\.imac-2021-blue','com\\.apple\\.macbookpro-16-2021-space-gray')+'\\.icns',

@@ -86,6 +86,7 @@ pub const ALL: &[(&str, Kind)] = &[
     ("notifications.center", Text("")),      // those that go to Notification Center only
     ("notifications.stay", Text("")),        // those that stay until they are closed
     ("sound.effects", Switch(true)),         // screenshots, the Trash and the like
+    ("sound.alert", Choice(&["Tink", "Blow", "Pop", "Glass", "Funk", "Hero", "Frog", "Basso", "Bottle", "Purr", "Morse", "Ping", "Sosumi", "Submarine", "None"])),
     ("sound.feedback", Switch(false)),       // a sound for every step of the volume, as on the Mac off at first
     ("spotlight.files", Switch(true)),
     ("spotlight.actions", Switch(true)),

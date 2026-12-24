@@ -28,6 +28,9 @@ pub enum Symbol {
     #[allow(dead_code)] // for the Settings app
     Warning,
     Output,
+    /// What opens has it at its side.
+    #[allow(dead_code)]
+    Chevron,
     BrowseApps,
     BrowseFiles,
     BrowseActions,
@@ -59,6 +62,7 @@ fn file(s: Symbol) -> &'static str {
         Symbol::Cross => "cross",
         Symbol::Warning => "warning",
         Symbol::Output => "output",
+        Symbol::Chevron => "chevron",
         Symbol::BrowseApps => "browse-apps",
         Symbol::BrowseFiles => "browse-files",
         Symbol::BrowseActions => "browse-actions",
@@ -786,6 +790,10 @@ fn draw(c: &Context, s: Symbol, x: f64, y: f64, size: f64, weight: Weight, frame
                 poly(&[(-8., -8.), (8., 8.)]);
                 done(false);
             }
+        }
+        Symbol::Chevron => {
+            poly(&[(-3.5, -8.), (4.5, 0.), (-3.5, 8.)]);
+            done(false);
         }
         Symbol::Bluetooth => {
             poly(&[(-4.6, -4.4), (4.6, 4.4), (0., 9.), (0., -9.), (4.6, -4.4), (-4.6, 4.4)]);

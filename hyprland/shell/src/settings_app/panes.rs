@@ -1064,6 +1064,12 @@ fn network(now: &System, which: Option<&str>) -> Vec<Section> {
     all
 }
 
+/// What the Mac calls its alert sounds, and their files.
+const ALERTS: [(&str, &str); 15] = [
+    ("Boop", "Tink"), ("Breeze", "Blow"), ("Bubble", "Pop"), ("Crystal", "Glass"), ("Funky", "Funk"), ("Heroine", "Hero"), ("Jump", "Frog"), ("Mezzo", "Basso"),
+    ("Pebble", "Bottle"), ("Pluck", "Purr"), ("Pong", "Morse"), ("Sonar", "Ping"), ("Sonumi", "Sosumi"), ("Submerge", "Submarine"), ("None", "None"),
+];
+
 /// Output and input are halves of one page.
 fn sound(now: &System, input: bool) -> Vec<Section> {
     let Some(sound) = &now.sound else { return vec![Section { rows: vec![row("Sound", Control::Fact("No sound server was found".into()))], ..Default::default() }] };
@@ -1089,7 +1095,7 @@ fn sound(now: &System, input: bool) -> Vec<Section> {
         }
     }
     vec![
-        Section { title: "Sound Effects".into(), rows: vec![switch("Play user interface sound effects", "sound.effects"), switch("Play feedback when volume is changed", "sound.feedback")], ..Default::default() },
+        Section { title: "Sound Effects".into(), rows: vec![popup("Alert sound", "sound.alert", &ALERTS.map(|(name, file)| (name, file.into()))), switch("Play user interface sound effects", "sound.effects"), switch("Play feedback when volume is changed", "sound.feedback")], ..Default::default() },
         Section { title: "Output & Input".into(), rows, ..Default::default() },
     ]
 }

@@ -19,7 +19,7 @@ networks='^(NetworkManager|iwd|systemd-networkd|dhcpcd(@.+)?|connman|netctl-auto
 
 apple=$R/var/lib/liquidnix/apple           # Apple's files, as `import` made them: one folder for each time, and a link "current"
 importer=/usr/share/liquidnix/import
-recipe=2                                   # goes up when `import` makes more out of Apple's files than before
+recipe=3                                   # goes up when `import` makes more out of Apple's files than before
 license=https://www.apple.com/legal/sla/docs/macOSTahoe.pdf
 repository=${LIQUIDNIX_REPOSITORY:-https://github.com/LiquidNix/liquidnix}    # every version is a tag there, v0.1.1
 

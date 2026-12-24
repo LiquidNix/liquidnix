@@ -249,6 +249,23 @@ pub fn sound(name: &str) {
     }
 }
 
+/// The sounds that the Finder plays: things went to the Trash, it was emptied, a copy is finished. Its numbers 14, 13 and 1 in the Mac's table.
+#[allow(dead_code)] // each program plays some of them
+pub const TRASHED: &str = "move to trash.aif";
+#[allow(dead_code)]
+pub const EMPTIED: &str = "empty trash.aif";
+#[allow(dead_code)]
+pub const COPIED: &str = "Volume Mount.aif";
+
+/// The sound for attention, which people choose.
+#[allow(dead_code)]
+pub fn alert() {
+    let name = crate::settings::text("sound.alert");
+    if name != "None" {
+        sound(&format!("{name}.aiff"));
+    }
+}
+
 /// Until December 2026 all of this was called macosui. What someone has set then is copied once, so that the old files stay as they were; names of our programs in
 /// them are changed. Several programs may do this at the same moment.
 pub fn take_over() {
