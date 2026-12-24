@@ -20,6 +20,10 @@ pub struct Entry {
     /// Longest first.
     pub kinds: Arc<[String]>,
     pub order: Vec<u8>,
+    /// In a list with open folders: how many of them it is in, and whether it is open itself.
+    pub depth: usize,
+    pub tags: Arc<[String]>,
+    pub open: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -142,7 +146,7 @@ pub fn entry(path: &Path) -> Option<Entry> {
     let mime = if folder { FOLDER.clone() } else { mime(&name, meta.mode() & 0o111 != 0 && meta.is_file()) };
     let kinds = if link && !folder && meta.is_symlink() { ALIAS.clone() } else { kinds(&mime) };
     let shown = shown(&name);
-    Some(Entry { order: order(&shown), shown, folder, link, size: if folder { 0 } else { meta.size() }, modified: meta.mtime(), mime, kinds, name })
+    Some(Entry { order: order(&shown), shown, folder, link, size: if folder { 0 } else { meta.size() }, modified: meta.mtime(), mime, kinds, name, tags: super::find::tags(path), depth: 0, open: false })
 }
 
 // ---- kinds ----
@@ -341,7 +345,7 @@ mod tests {
     use super::*;
 
     fn named(all: &[&str]) -> Vec<Entry> {
-        all.iter().map(|n| Entry { name: n.into(), shown: n.to_string(), folder: false, link: false, size: 0, modified: 0, mime: "".into(), kinds: kinds("text/plain"), order: order(n) }).collect()
+        all.iter().map(|n| Entry { name: n.into(), shown: n.to_string(), folder: false, link: false, size: 0, modified: 0, mime: "".into(), kinds: kinds("text/plain"), order: order(n), tags: [].into(), depth: 0, open: false }).collect()
     }
     #[test]
     fn names_as_the_finder_sorts_them() {

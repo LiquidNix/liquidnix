@@ -36,6 +36,8 @@ pub struct System {
     pub login: Vec<general::Login>,
     /// The apps that can be added there: their names in the menu, icons and ids.
     pub apps: Vec<(String, String, String)>,
+    /// Those whose icon is flat: their names, icons, and whether the one on macOS's tile is made.
+    pub flat: Vec<(String, String, bool)>,
     /// These two take long, so they come later.
     pub storage: Option<Vec<general::Volume>>,
     pub updates: Option<Result<Vec<(String, String, String)>, String>>,
@@ -204,6 +206,7 @@ pub fn work(orders: mpsc::Receiver<Order>, back: mpsc::Sender<Order>, say: impl 
 impl System {
     /// Whether there is more to read at once.
     fn read(&mut self, page: &str) -> bool {
+        let whole = page;
         let page = page.split(':').next().unwrap_or(page);
         if page == "about" {
             if self.computer == Computer::default() {
@@ -222,6 +225,15 @@ impl System {
             "displays" => self.screens = screens::read(),
             "date" => self.clock = general::clock(),
             "language" => self.language = general::language(),
+            "appearance" if whole == "appearance:icons" => {
+                if self.flat.is_empty() {
+                    let all = apps::load_apps();
+                    let flat = crate::glass_icon::flat(&all, &apps::Icons::new(None));
+                    self.flat = flat.into_iter().map(|(icon, _)| (all.iter().find(|a| !a.hidden && a.icon == icon).map_or(icon.clone(), |a| a.name.clone()), icon, false)).collect();
+                    self.flat.sort_by_key(|f| f.0.to_lowercase());
+                }
+                self.flat.iter_mut().for_each(|f| f.2 = apps::glass_dir().join(apps::glass_name(&f.1) + ".png").is_file());
+            }
             "login" => {
                 self.login = general::login();
                 if self.apps.is_empty() {

@@ -876,16 +876,19 @@ impl Switcher {
     fn tile(&self, r: Rect, side: f64, i: usize) -> Rect {
         rect(r.x + MARGIN + i as f64 * (side + GAP), r.y + MARGIN, side, side)
     }
-    pub fn scene(&self, look: Look, icons: &Icons, size: (f64, f64)) -> Result<Scene, cairo::Error> {
+    pub fn scene(&self, look: Look, icons: &Icons, badges: &std::collections::HashMap<String, String>, size: (f64, f64)) -> Result<Scene, cairo::Error> {
         let (r, side) = bezel(self.items.len(), size);
         let (mut scene, c) = Scene::new(look, r)?;
         scene.glass(&c, r, side / 128. * 58., Recipe::Bezel);
-        for (i, (_, icon, _)) in self.items.iter().enumerate() {
+        for (i, (_, icon, action)) in self.items.iter().enumerate() {
             let t = self.tile(r, side, i);
             if i == self.chosen {
                 scene.glass(&c, t.grown(-(side / 32.).ceil()), side / 128. * 33.28, Recipe::Chosen);
             }
             draw::image(&c, icons.get(icon), t, 1.);
+            if let Action::Open(id) = action && let Some(label) = badges.get(id) {
+                crate::badges::draw(&c, t, label); // setStatusLabel:atIndex:, the same layer over the whole item
+            }
         }
         // CTFontCreateUIFontForLanguage(55, 13): bold, 14.04 above the baseline, 19 high with the leading. 8 from the lower edge.
         if let Some((name, ..)) = self.items.get(self.chosen) {

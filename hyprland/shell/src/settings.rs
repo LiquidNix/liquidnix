@@ -46,6 +46,8 @@ pub const ALL: &[(&str, Kind)] = &[
     ("clock.ampm", Switch(true)),                             // ShowAMPM
     ("clock.seconds", Switch(false)),                         // ShowSeconds
     ("clock.24h", Switch(false)),                             // AppleICUForce24HourTime
+    ("icons.glass", Switch(false)),           // flat icons get macOS's tile (glass_icon.rs); the rest of the text: the names of icons that stay as they are
+    ("icons.original", Text("")),
     ("dock.size", Number(64., 16., 128.)),       // tilesize
     ("dock.magnification", Switch(true)),
     ("dock.magnified", Number(96., 16., 128.)),  // largesize

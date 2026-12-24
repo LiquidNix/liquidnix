@@ -130,6 +130,8 @@ struct State {
     /// Return was pressed before there was a question.
     early: bool,
     waiting: bool,
+    /// When the last password went off, and how many characters it has: their dots stay until there is an answer.
+    sent: Option<(Instant, usize)>,
     /// greetd failed. It is only asked again when someone wants that.
     broken: bool,
     secret: Secret,
@@ -219,6 +221,7 @@ pub fn run(socket: String) -> Result<bool, Box<dyn Error>> {
         asked: None,
         early: false,
         waiting: false,
+        sent: None,
         broken: false,
         secret: Secret::new(),
         typed_name: String::new(),
@@ -517,9 +520,10 @@ impl State {
                     let f = scene::Field { prompt: Some("Name".into()), typed: self.typed_name.chars().count(), shown: Some(self.typed_name.clone()), caret: self.naming, ..Default::default() };
                     scene::field(to, &above, scale, s.dark, &f);
                 }
+                let sent = self.sent.filter(|_| self.waiting);
                 let (hidden, prompt) = self.asked.clone().unwrap_or((true, None));
                 let shown = (!hidden).then(|| String::from_utf8_lossy(self.secret.bytes()).to_string());
-                scene::field(to, &p, scale, s.dark, &scene::Field { prompt, shown, typed: self.secret.characters(), caret: !self.waiting && !self.naming, shift, hint: self.hint.clone() });
+                scene::field(to, &p, scale, s.dark, &scene::Field { prompt, shown, typed: sent.map_or(self.secret.characters(), |c| c.1), caret: !self.waiting && !self.naming, shift, hint: self.hint.clone(), busy: scene::Field::busy(sent.map(|c| c.0)) });
                 if self.entries.len() > 1 {
                     face::back(to, &p, scale);
                 }
@@ -750,9 +754,17 @@ impl State {
             self.early = true;
             return;
         }
-        (self.early, self.waiting) = (false, true);
+        let since = Instant::now();
+        (self.early, self.waiting, self.sent) = (false, true, Some((since, self.secret.characters())));
         self.hint.clear();
-        self.redraw(false); // the dots stay until there is an answer
+        self.redraw(false);
+        let _ = self.events.insert_source(Timer::from_duration(scene::PATIENCE), move |_, _, state| {
+            if !state.waiting || state.done || state.sent.is_none_or(|c| c.0 != since) {
+                return TimeoutAction::Drop;
+            }
+            state.redraw(false);
+            TimeoutAction::ToDuration(crate::draw::SPIN)
+        });
         let secret = std::mem::replace(&mut self.secret, Secret::new());
         let _ = self.greetd.send(Do::Answer(secret));
     }

@@ -139,7 +139,7 @@ pub fn find(apps: &[App], id: &str) -> App {
 /// The same only among the desktop files, for those that `find` asks about the rest: it would ask them again without an end.
 pub fn listed(apps: &[App], id: &str) -> Option<App> {
     // A window of the Finder with a title bar of its own kind
-    let id = if id == "liquidnix-finder-info" { "liquidnix-finder" } else { id };
+    let id = if matches!(id, "liquidnix-finder-info" | "liquidnix-finder-look") { "liquidnix-finder" } else { id };
     let same = |s: &str| !s.is_empty() && s.eq_ignore_ascii_case(id);
     // org.kde.dolphin: the last part, if it says something
     let last = |s: &str| s.rsplit_once('.').map(|(_, l)| l.to_string()).filter(|l| l.len() > 2 && !["desktop", "app", "client", "bin", "exe", "main", "x86_64"].contains(&l.to_lowercase().as_str()));
@@ -171,7 +171,8 @@ pub fn nameless(id: &str) -> App {
 /// When the folders of desktop files last changed: something was installed or removed.
 #[allow(dead_code)] // for programs that stay
 pub fn stamp() -> Vec<Option<std::time::SystemTime>> {
-    data_dirs().into_iter().map(|d| fs::metadata(d.join("applications")).and_then(|m| m.modified()).ok()).collect()
+    let made = glass_dir().join("index"); // and flat icons were converted
+    data_dirs().into_iter().map(|d| d.join("applications")).chain([made]).map(|d| fs::metadata(d).and_then(|m| m.modified()).ok()).collect()
 }
 
 pub fn launch(app: &App) {
@@ -445,7 +446,29 @@ fn limit(scale: f64) -> i32 {
 }
 
 /// Where the icons of each theme are. Looking takes a while, so it can be done on another thread.
-pub type Themes = Vec<HashMap<String, (u32, PathBuf)>>;
+#[derive(Default)]
+pub struct Themes {
+    all: Vec<HashMap<String, (u32, PathBuf)>>,
+    /// The flat ones that were put on macOS's tile, by the name in the desktop file.
+    glass: HashMap<String, PathBuf>,
+}
+
+/// Where glass_icon.rs puts the icons it makes.
+pub fn glass_dir() -> PathBuf {
+    data_home().join("liquidnix/glass-icons")
+}
+/// The file for an icon, without its end: some are given by their whole path.
+pub fn glass_name(icon: &str) -> String {
+    icon.replace('%', "%25").replace('/', "%2F")
+}
+fn glass() -> HashMap<String, PathBuf> {
+    if !crate::settings::on("icons.glass") {
+        return HashMap::new();
+    }
+    let kept = crate::settings::text("icons.original");
+    let files = fs::read_dir(glass_dir()).into_iter().flatten().flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "png"));
+    files.filter_map(|p| Some((p.file_stem()?.to_str()?.replace("%2F", "/").replace("%25", "%"), p))).filter(|(name, _)| !kept.lines().any(|k| k == name)).collect()
+}
 
 impl Icons {
     pub fn new(theme: Option<&str>) -> Self {
@@ -463,20 +486,27 @@ impl Icons {
             roots.iter().for_each(|r| index(&r.join(theme), &mut files, 1, 0));
             files
         });
-        themes.collect()
+        Themes { all: themes.collect(), glass: glass() }
     }
 
     fn path(&self, name: &str) -> Option<PathBuf> {
+        match (self.themes.glass.get(name), name.strip_prefix("original:")) {
+            (Some(p), _) => Some(p.clone()),
+            (_, name_) => self.original(name_.unwrap_or(name)),
+        }
+    }
+    /// Without the ones that were made from it.
+    pub fn original(&self, name: &str) -> Option<PathBuf> {
         if name.starts_with('/') {
             // A file that is gone may still be in a theme under its name
             let file = Path::new(name);
-            return if file.is_file() { Some(name.into()) } else { self.path(&file.file_stem()?.to_string_lossy()) };
+            return if file.is_file() { Some(name.into()) } else { self.original(&file.file_stem()?.to_string_lossy()) };
         }
         // Some say "nso.svg", which the rules don't allow
         let name = name.rsplit_once('.').filter(|(_, e)| ["png", "svg", "xpm"].contains(e)).map_or(name, |n| n.0);
-        let own = self.themes.iter().skip(1).find_map(|t| t.get(name)).filter(|_| self.themes.first().and_then(|t| t.get(name)).is_some_and(|(_, p)| stands_in(name, p)));
-        let theme = own.or_else(|| self.themes.iter().find_map(|t| t.get(name))).map(|(_, p)| p.clone());
-        let theme = theme.or_else(|| self.themes.iter().find_map(|t| t.get("applications-other").map(|(_, p)| p.clone())).filter(|_| name == "Apps")); // without the Mac's icons
+        let own = self.themes.all.iter().skip(1).find_map(|t| t.get(name)).filter(|_| self.themes.all.first().and_then(|t| t.get(name)).is_some_and(|(_, p)| stands_in(name, p)));
+        let theme = own.or_else(|| self.themes.all.iter().find_map(|t| t.get(name))).map(|(_, p)| p.clone());
+        let theme = theme.or_else(|| self.themes.all.iter().find_map(|t| t.get("applications-other").map(|(_, p)| p.clone())).filter(|_| name == "Apps")); // without the Mac's icons
         theme.or_else(|| {
             let loose = data_dirs().into_iter().flat_map(|d| [d.join("pixmaps"), d.join("icons")]);
             loose.flat_map(|d| ["svg", "png", "xpm", "ico"].map(|e| d.join(format!("{name}.{e}")))).find(|p| p.is_file())
@@ -486,9 +516,9 @@ impl Icons {
     /// An icon for the bar's tray, and whether it is only a shape, to be drawn in the colour of the text. None: there is no such icon.
     pub fn tray(&mut self, name: &str) -> Option<(Vec<ImageSurface>, bool)> {
         let shape = name.trim_end_matches(".svg").ends_with("-symbolic");
-        let key = match self.path(name).or_else(|| symbolic(name)) {
+        let key = match self.original(name).or_else(|| symbolic(name)) {
             Some(p) => p.to_string_lossy().to_string(),
-            None => name.rsplit_once('-').and_then(|(n, _)| self.path(n))?.to_string_lossy().to_string(), // as the rules for icon names have it
+            None => name.rsplit_once('-').and_then(|(n, _)| self.original(n))?.to_string_lossy().to_string(), // as the rules for icon names have it
         };
         self.load([key.as_str()].into_iter());
         let sizes = self.get(&key).to_vec();
@@ -527,7 +557,7 @@ impl Icons {
     /// Other themes, or the same with new icons in them.
     #[allow(dead_code)]
     pub fn renew(&mut self, themes: Themes) {
-        *self = Self { themes, limit: self.limit, ..Self::of(vec![]) };
+        *self = Self { themes, limit: self.limit, ..Self::of(Themes::default()) };
     }
     /// The file of an icon.
     #[allow(dead_code)]
@@ -578,7 +608,7 @@ impl Icons {
     /// Whether the first theme, the Mac's own, has this one.
     #[allow(dead_code)] // for the Finder
     pub fn mac(&self, name: &str) -> bool {
-        self.themes.first().is_some_and(|t| t.contains_key(name))
+        self.themes.all.first().is_some_and(|t| t.contains_key(name))
     }
 
     /// How much of its box the icon has to be drawn at to look as large as one of the Mac's.

@@ -425,7 +425,7 @@ fn clips(list: &str) -> Vec<Item> {
 
 pub fn networks() -> Vec<Item> {
     let mut items: Vec<Item> = vec![Item::heading("Wi-Fi")];
-    for (name, on) in system::networks().into_iter().take(12) {
+    for (name, on) in system::networks() {
         let command = ask_command("wifi", &name);
         items.push(Item::new(name, Action::Shell(command)).checked(on));
     }

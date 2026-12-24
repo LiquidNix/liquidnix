@@ -638,6 +638,16 @@ pub struct Field {
     /// From the middle, while it shakes.
     pub shift: f64,
     pub hint: String,
+    /// How long the password has been checked, once that shows.
+    pub busy: Option<std::time::Duration>,
+}
+/// Before that nothing turns. The Mac waits too (startProgressIndicatorAfterDelay:), but how long is in loginwindow, which is encrypted: a guess.
+pub const PATIENCE: std::time::Duration = std::time::Duration::from_millis(500);
+impl Field {
+    /// Since when it has been checked.
+    pub fn busy(since: Option<std::time::Instant>) -> Option<std::time::Duration> {
+        since.map(|s| s.elapsed()).filter(|t| *t >= PATIENCE)
+    }
 }
 
 /// NSImage(Threshold) hasPeakBrightnessHigherThanThreshold: 0.76 of any pixel, as device grey. Then the field is dark.
@@ -683,9 +693,18 @@ pub fn field(to: &mut Picture, p: &Places, scale: f64, dark: bool, f: &Field) {
     });
     // LUI2TintView, plusL: grey 0.486, or black over a bright wallpaper; in it LUI2DarkenView with the text, black, opacity 0.4
     glass(to, a, scale, 14., if dark { 0. } else { 0.486 * 0.6 }, 0.4, &content);
+    // LUI2AuthHintViewController: the spinner and the hint in one row, 6 apart, with the same upper edge
+    let wide = if f.hint.is_empty() { 0. } else { crate::draw::width(&f.hint, 12., "Semi-Bold").min(500.) };
+    let turns = if f.busy.is_none() { 0. } else if wide > 0. { 22. } else { 16. };
+    let left = p.w / 2. - (wide + turns) / 2.;
+    if let Some(age) = f.busy {
+        let (x, y) = (left.round(), p.hint.round() - (12. * ASCENT).round());
+        let a = p.area(x, y, 16., 16., scale);
+        let ink = mask(a.w, a.h, scale, |c| crate::draw::spinner(c, true, (0., 0.), age));
+        to.each(a, |i, j, q| *q = mix(*q, [1.; 3], ink[j * a.w + i]));
+    }
     if !f.hint.is_empty() {
-        let wide = crate::draw::width(&f.hint, 12., "Semi-Bold").min(500.);
-        shaded(to, p, scale, (p.w / 2. - wide / 2., p.hint.round()), 6., 0.5, wide, |c, x, y| {
+        shaded(to, p, scale, (left + turns, p.hint.round()), 6., 0.5, wide, |c, x, y| {
             Text::new(c, &f.hint, 12., "Semi-Bold", Some(504.), 1).show(c, x, y, WHITE);
         });
     }

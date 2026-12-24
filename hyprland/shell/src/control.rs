@@ -186,6 +186,8 @@ struct Opened {
     over: Option<usize>,
     /// The row that is down.
     down: Option<usize>,
+    /// How far it is scrolled.
+    scroll: f64,
     /// 0: the module, 1: the list.
     grown: Spring,
 }
@@ -223,7 +225,7 @@ impl Panel {
     pub fn open(&mut self, part: Part, items: Vec<Item>) {
         let mut grown = Spring::new(0.);
         grown.response(1., 0.33, 1.);
-        self.opened = Some(Opened { part, items, over: None, down: None, grown });
+        self.opened = Some(Opened { part, items, over: None, down: None, scroll: 0., grown });
     }
     /// Back to the modules. False if no list is open.
     pub fn back(&mut self) -> bool {
@@ -239,12 +241,34 @@ impl Panel {
             o.items = items;
         }
     }
+    /// As high as what is in it, or as there is room: a ScrollView without a bar for it (0x10053af4c).
     fn list(&self, size: (f64, f64), top: f64) -> Option<(&Opened, Rect)> {
         let o = self.opened.as_ref()?;
-        Some((o, rect(size.0 - EDGE - WIDTH, top + GAP, WIDTH, rows(&o.items).1)))
+        Some((o, rect(size.0 - EDGE - WIDTH, top + GAP, WIDTH, rows(&o.items).1.min(size.1 - top - 2. * GAP))))
+    }
+    /// All of it, which begins above when it is scrolled.
+    fn whole(o: &Opened, a: Rect) -> Rect {
+        let h = rows(&o.items).1;
+        rect(a.x, a.y - o.scroll.min(h - a.h).max(0.), a.w, h)
+    }
+    /// False if there is nothing to scroll.
+    pub fn scroll_by(&mut self, by: f64, size: (f64, f64), top: f64, at: (f64, f64)) -> bool {
+        let Some((o, a)) = self.list(size, top).filter(|(o, a)| o.there() && a.has(at)) else { return false };
+        let to = (a.y - Self::whole(o, a).y + by).clamp(0., rows(&o.items).1 - a.h);
+        let moved = self.opened.as_mut().is_some_and(|o| std::mem::replace(&mut o.scroll, to) != to);
+        moved | self.point(size, top, at)
+    }
+    /// The row that a key chose is all there.
+    pub fn reveal(&mut self, size: (f64, f64), top: f64) {
+        let Some((o, a)) = self.list(size, top) else { return };
+        let (Some(i), all) = (o.over, rows(&o.items)) else { return };
+        let (y, h, _) = all.0[i];
+        let to = o.scroll.min(y - 5.).max(y + h + 5. - a.h).clamp(0., all.1 - a.h);
+        self.opened.as_mut().into_iter().for_each(|o| o.scroll = to);
     }
     fn row(&self, size: (f64, f64), top: f64, at: (f64, f64)) -> Option<usize> {
         let (o, a) = self.list(size, top).filter(|(o, a)| o.there() && a.has(at))?;
+        let a = Self::whole(o, a);
         rows(&o.items).0.iter().position(|r| at.1 >= a.y + r.0 && at.1 < a.y + r.0 + r.1).filter(|i| o.items[*i].action.is_some())
     }
     /// True if another row is under the pointer now.
@@ -358,7 +382,7 @@ impl Panel {
     /// None: next to the list.
     pub fn click(&mut self, size: (f64, f64), top: f64, at: (f64, f64)) -> Option<Click> {
         let (o, a) = self.list(size, top).filter(|(_, a)| a.has(at))?;
-        if o.there() && has_switch(o.part) && header_switch(a).grown(4.).has(at) {
+        if o.there() && has_switch(o.part) && header_switch(Self::whole(o, a)).grown(4.).has(at) {
             return Some(Click::Switch(if o.part == Part::WifiList { Part::Wifi } else { Part::Bluetooth }));
         }
         self.point(size, top, at);
@@ -518,9 +542,15 @@ pub fn scene(p: &mut Panel, s: &Status, focus: bool, look: Look, size: (f64, f64
         scene.glass(&c, place(a), way(from.1, 24.), Recipe::ControlCenter);
         if o.there() {
             let on = if o.part == Part::WifiList { s.wifi.as_ref().is_some_and(|w| w.0) } else { s.bluetooth.as_ref().is_some_and(|b| b.0) };
-            let (part, items, over, down) = (o.part, o.items.clone(), o.over, o.down);
+            let (part, items, over, down, all) = (o.part, o.items.clone(), o.over, o.down, Panel::whole(o, to));
             let on = if has_switch(part) { Some(p.switch(home(part), on, dt)) } else { None };
-            inside(&c, to, part, &items, (over, down), on, look);
+            c.save()?;
+            if all.h > to.h {
+                draw::rounded(&c, to, 24.);
+                c.clip();
+            }
+            inside(&c, all, part, &items, (over, down), on, look);
+            c.restore()?;
         }
     }
     let moving = p.moving();
@@ -643,9 +673,9 @@ fn media(c: &Context, a: Rect, s: &Status, p: &mut Panel, down: Option<Part>, lo
     // The middle one has 22, those beside it 15 (0x1001ecdc1)
     for (part, sign, x, size) in [(Part::Previous, Symbol::Previous, 34., 15.), (Part::PlayPause, if playing { Symbol::Pause } else { Symbol::Play }, 70., 22.), (Part::Next, Symbol::Next, 106., 15.)] {
         if down == Some(part) && s.media.is_some() {
-            draw::circle(c, a.x + x, a.y + 112., 15., look.quaternary());
+            draw::circle(c, a.x + x, a.y + 111., 15., look.quaternary());
         }
-        p.symbol(part, sign, dt).draw(c, a.x + x, a.y + 112., size, Weight::Semibold, ink);
+        p.symbol(part, sign, dt).draw(c, a.x + x, a.y + 111., size, Weight::Semibold, ink);
     }
 }
 
@@ -735,6 +765,19 @@ mod tests {
         assert!(matches!(p.click(size, top, second), Some(Click::Row(_, false))));
         assert_eq!(p.opened.as_ref().unwrap().items.iter().map(|i| i.checked).collect::<Vec<_>>(), [false, false, true, false, false]);
         assert!(p.click(size, top, (a.x - 20., a.y)).is_none());
+        // On a lower display it scrolls
+        let (low, at) = ((1920., 150.), (a.x + 60., a.y + 70.));
+        assert_eq!(p.list(low, top).unwrap().1.h, 96.);
+        assert!(p.scroll_by(1000., low, top, at) && !p.scroll_by(10., low, top, at));
+        assert_eq!(p.opened.as_ref().unwrap().over, Some(4), "the last row came under the pointer");
+        p.key(&crate::keys::Key::Up);
+        p.reveal(low, top);
+        assert_eq!(p.opened.as_ref().unwrap().scroll, 151. - 96., "that row can be seen already");
+        p.key(&crate::keys::Key::Up);
+        p.reveal(low, top);
+        assert_eq!(p.opened.as_ref().unwrap().scroll, 37. - 5.);
+        assert!(p.scroll_by(10., size, top, at) && !p.scroll_by(10., size, top, at), "here all of it is there");
+        assert_eq!(p.opened.as_ref().unwrap().scroll, 0.);
         assert!(p.back() && !p.back() && !p.opened.as_ref().unwrap().there());
     }
 

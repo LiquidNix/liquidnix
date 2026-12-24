@@ -104,21 +104,11 @@ fn focus(look: Look) -> Rgba {
     }
 }
 
-/// The small round NSProgressIndicator: 24 steps in 0.8 s; each of the 8 spokes does the same 3 steps after the one before it.
-const STEPS: [f64; 24] = [
-    0.275, 0.267, 0.255, 0.243, 0.227, 0.216, 0.200, 0.192, 0.180, 0.169, 0.153, 0.137, 0.125, 0.118, 0.106, 0.094, 0.082, 0.071, 0.063, 0.051, 0.039, 0.047, 0.122, 0.200,
-];
-pub const SPIN: Duration = Duration::from_micros(33_333);
+#[allow(unused_imports)] // for those that wait for something
+pub use draw::SPIN;
 /// 16 by 16, from its upper left corner.
 pub fn spinner(c: &Context, look: Look, at: (f64, f64), age: Duration) {
-    let step = (age.as_secs_f64() / 0.8 * 24.) as usize;
-    let _ = c.save();
-    c.translate(at.0 + 8., at.1 + 8.);
-    for spoke in 0..8 {
-        draw::fill(c, rect(-1., -8., 2., 4.9), 1., ink(look, STEPS[(step + 24 - 3 * spoke) % 24]));
-        c.rotate(std::f64::consts::FRAC_PI_4);
-    }
-    let _ = c.restore();
+    draw::spinner(c, look.dark, at, age);
 }
 
 /// A picture that these windows show, from ~/.local/share/liquidnix/dialogs. False if it isn't there.

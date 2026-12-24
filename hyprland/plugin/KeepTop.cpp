@@ -12,7 +12,8 @@ namespace {
         const auto before  = target->position();
         const bool changed = reinterpret_cast<FClamp>(g_hook->m_original)(target, min, max);
         const auto w       = target->window();
-        if (!changed || !w || !w->mapped() || !target->floating() || !w->metadata().appID().starts_with("liquidnix-"))
+        if (!changed || !w || !w->mapped() || !target->floating() || !w->metadata().appID().starts_with("liquidnix-") ||
+            w->metadata().appID() == "liquidnix-finder-look") // Quick Look grows from its middle: a tall page would end below the screen
             return changed;
         const auto now = target->position();
         target->setPositionGlobal(CBox{now.x, before.y, now.w, now.h});

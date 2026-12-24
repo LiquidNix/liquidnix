@@ -17,6 +17,8 @@ pub struct Field {
     anchor: usize,
     /// Without a bezel and at the right, as in the rows of a form.
     plain: bool,
+    /// A plain one ends at the right, as in rows of settings, unless it is this.
+    left: bool,
     /// Shows dots, and gives nothing to the clipboard.
     pub secret: bool,
     /// How far the text is moved to the left to keep the insertion point in sight.
@@ -28,15 +30,20 @@ pub struct Field {
 
 impl Field {
     pub fn new(text: &str, secret: bool) -> Self {
-        Self { text: text.into(), caret: text.len(), anchor: text.len(), plain: false, secret, shift: 0., dragging: false, blink: Instant::now(), past: vec![] }
+        Self { text: text.into(), caret: text.len(), anchor: text.len(), plain: false, left: false, secret, shift: 0., dragging: false, blink: Instant::now(), past: vec![] }
     }
     #[allow(dead_code)] // for Settings
     pub fn plain(self) -> Self {
         Self { plain: true, ..self }
     }
+    /// Without a bezel too, and it begins at the left.
+    #[allow(dead_code)]
+    pub fn bare(self) -> Self {
+        Self { left: true, ..self.plain() }
+    }
     /// From the field's left edge to its text, before that is moved.
     fn inset(&self, r: Rect) -> f64 {
-        if self.plain { (r.w - self.place(self.text.len())).max(0.) } else { INSET }
+        if self.left { 0. } else if self.plain { (r.w - self.place(self.text.len())).max(0.) } else { INSET }
     }
     pub fn text(&self) -> &str {
         &self.text

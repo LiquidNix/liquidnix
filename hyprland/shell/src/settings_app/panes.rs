@@ -43,6 +43,7 @@ pub fn exists(id: &str) -> bool {
 pub fn title(id: &str, now: &System) -> String {
     match id.split_once(':') {
         Some(("wifi", "")) => return "Advanced".into(),
+        Some(("appearance", _)) => return "App Icons".into(),
         Some(("displays", "arrange")) => return "Arrange Displays".into(),
         Some(("date", place)) => return if place == "zone" { "Time Zone".into() } else { place.trim_start_matches("zone:").replace('_', " ") },
         Some(("login", "add")) => return "Open at Login".into(),
@@ -163,6 +164,8 @@ pub enum Control {
     PlusMinus(Option<Act>, Option<Act>),
     /// What fills a disk: the parts with their sizes, of how much.
     Gauge(Vec<(&'static str, u64)>, u64),
+    /// The same icon in two ways: the names of the pictures, what a click on each does, and which one counts.
+    Pair([(String, Act); 2], usize),
     /// A picture in the middle, with a large name and a small line below it.
     Hero(String, String),
 }
@@ -263,12 +266,16 @@ const KEYBOARD: &[&str] = &["keyboard.rate", "keyboard.delay", "keyboard.layouts
 pub fn sections(id: &str, now: &System) -> Vec<Section> {
     let reset = |keys| Section { rows: vec![row("Use What My Hyprland Configuration Says", Control::Reset(keys))], ..Default::default() };
     match id.split(':').next().unwrap_or(id) {
+        "appearance" if id == "appearance:icons" => icons(now),
         "appearance" => vec![Section {
             rows: vec![
                 row("Appearance", Control::Pictures("look.dark", vec![("Light", "AppearanceLight", json!(false)), ("Dark", "AppearanceDark", json!(true))])),
             ],
             ..Default::default()
-        }, Section { title: "Theme".into(), rows: vec![row("Color", Control::Accent)], ..Default::default() }],
+        }, Section { title: "Theme".into(), rows: vec![row("Color", Control::Accent)], ..Default::default() }, Section {
+            rows: vec![row("App Icons", Control::Link("appearance:icons".into(), if settings::on("icons.glass") { "Liquid Glass" } else { "Original" }.into()))],
+            ..Default::default()
+        }],
         "accessibility" => vec![Section {
             title: "Display".into(),
             rows: vec![popup("Reduce transparency", "look.glass", &[("Off", json!(true)), ("On", json!(false))])],
@@ -1101,6 +1108,43 @@ fn sound(now: &System, input: bool) -> Vec<Section> {
 }
 
 /// Those that have sent one; or what one of them may do.
+/// Which icons get macOS's tile (../glass_icon.rs). The Mac has no such page: there it is always done.
+fn icons(now: &System) -> Vec<Section> {
+    let on = settings::on("icons.glass");
+    let mut all = vec![Section {
+        rows: vec![switch("Convert icons to Liquid Glass", "icons.glass")],
+        footer: if crate::glass_icon::possible() { "Icons of apps that weren’t made for the Mac get its tile, as macOS does it with icons that have none. The icons themselves are not changed: switch this off and they are as before." } else { "The program that draws the glass is missing. It comes with LiquidNix’s package." }.into(),
+        ..Default::default()
+    }];
+    if !on {
+        return all;
+    }
+    let kept = lines("icons.original");
+    let with = |icon: &str, glass: bool| {
+        let mut all: Vec<&str> = kept.iter().map(String::as_str).filter(|k| *k != icon).collect();
+        if !glass {
+            all.push(icon);
+        }
+        Act::Set(vec![("icons.original", json!(all.join("\n")))])
+    };
+    let rows: Vec<Row> = now.flat.iter().map(|(name, icon, ready)| {
+        let made = if *ready { format!("{}/{}.png", crate::apps::glass_dir().display(), crate::apps::glass_name(icon)) } else { String::new() };
+        row(name, Control::Pair([(format!("original:{icon}"), with(icon, false)), (made, with(icon, true))], !kept.contains(icon) as usize))
+    }).collect();
+    if rows.is_empty() {
+        return all;
+    }
+    all.push(Section { title: "Apps".into(), about: "Click the icon you want: the original, or the one on the tile.".into(), rows, ..Default::default() });
+    all.push(Section {
+        rows: vec![row("", Control::Buttons(vec![
+            ("All Original".into(), Act::Set(vec![("icons.original", json!(now.flat.iter().map(|f| f.1.as_str()).collect::<Vec<_>>().join("\n")))])),
+            ("All Liquid Glass".into(), Act::Set(vec![("icons.original", json!(""))])),
+        ]))],
+        bare: true,
+        ..Default::default()
+    });
+    all
+}
 fn notifications(app: Option<&str>) -> Vec<Section> {
     let with = |key: &'static str, app: &str, on: bool| {
         let mut all: Vec<String> = lines(key).into_iter().filter(|l| l != app).collect();

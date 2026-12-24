@@ -32,31 +32,48 @@ fn time(keys: &[Key]) -> f64 {
     keys.iter().map(|k| k.1).sum()
 }
 
+pub trait Sign: Copy + PartialEq {
+    /// `self` is `plain` with a line through it.
+    fn is_slashed(self, plain: Self) -> bool;
+}
+impl Sign for Symbol {
+    fn is_slashed(self, plain: Self) -> bool {
+        (self, plain) == (Symbol::WifiOff, Symbol::Wifi)
+    }
+}
+
 /// A symbol on the screen.
-#[derive(Clone, Copy, Debug)]
-pub struct Living {
-    now: Symbol,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Living<S = Symbol> {
+    now: S,
     /// What it was, and since when it isn't.
-    old: Option<(Symbol, f64)>,
+    old: Option<(S, f64)>,
     bounce: Option<f64>,
 }
-impl Living {
-    pub fn new(now: Symbol) -> Self {
+impl<S: Sign> Living<S> {
+    pub fn new(now: S) -> Self {
         Self { now, old: None, bounce: None }
     }
-    pub fn show(&mut self, s: Symbol) {
+    pub fn show(&mut self, s: S) {
         if self.now != s {
             self.old = Some((self.now, 0.));
             self.now = s;
         }
+    }
+    /// The same symbol with another value: nothing is replaced.
+    pub fn becomes(&mut self, s: S) {
+        self.now = s;
+    }
+    pub fn now(&self) -> S {
+        self.now
     }
     pub fn bounce(&mut self) {
         self.bounce = Some(0.);
     }
     fn change(&self) -> f64 {
         match (self.old, self.now) {
-            (Some((Symbol::Wifi, _)), Symbol::WifiOff) => time(&SLASH),
-            (Some((Symbol::WifiOff, _)), Symbol::Wifi) => time(&RELIEF),
+            (Some((old, _)), now) if now.is_slashed(old) => time(&SLASH),
+            (Some((old, _)), now) if old.is_slashed(now) => time(&RELIEF),
             _ => time(&LEAVES) + time(&COMES),
         }
     }
@@ -69,40 +86,46 @@ impl Living {
         self.old.is_some() || self.bounce.is_some()
     }
     /// What there is to draw: a symbol, its size, and how much of the line through it.
-    fn parts(&self) -> (Symbol, f64, Option<f64>) {
+    fn parts(&self) -> (S, f64, Option<f64>) {
         let bounce = self.bounce.map_or(1., |t| along(&BOUNCE, 1., t));
         let (s, size, line) = match (self.old, self.now) {
             (None, s) => (s, 1., None),
-            (Some((Symbol::Wifi, t)), Symbol::WifiOff) => (Symbol::Wifi, 1., Some(along(&SLASH, 1., t))),
-            (Some((Symbol::WifiOff, t)), Symbol::Wifi) => (Symbol::Wifi, along(&RELIEF, 1., t), Some(along(&UNSLASH, 0., t))),
+            (Some((old, t)), now) if now.is_slashed(old) => (now, 1., Some(along(&SLASH, 1., t))),
+            (Some((old, t)), now) if old.is_slashed(now) => (old, along(&RELIEF, 1., t), Some(along(&UNSLASH, 0., t))),
             (Some((old, t)), _) if t < time(&LEAVES) => (old, along(&LEAVES, 0.5, t), None),
             (Some((_, t)), s) => (s, along(&COMES, 1., t - time(&LEAVES)), None),
         };
         (s, size * bounce, line)
     }
-    pub fn draw(&self, c: &Context, x: f64, y: f64, size: f64, weight: Weight, ink: Rgba) {
+    /// With its middle in the origin of `one`, which draws a symbol; `far` is about its size.
+    pub fn paint(&self, c: &Context, (x, y): (f64, f64), far: f64, one: impl Fn(&Context, S)) {
         let (s, scale, line) = self.parts();
         let _ = c.save();
         c.translate(x, y);
         c.scale(scale, scale);
         let Some(line) = line else {
-            weighted(c, s, 0., 0., size, weight, ink);
+            one(c, s);
             let _ = c.restore();
             return;
         };
+        let plain = if self.now == s { self.old.map_or(s, |o| o.0) } else { self.now };
         // The line goes from the top left to the bottom right: the symbol has it up to there, and none after that
-        let far = size;
         let at = far * (2. * line.clamp(0., 1.) - 1.);
-        for (part, from, to) in [(Symbol::WifiOff, -2. * far, at), (s, at, 2. * far)] {
+        for (part, from, to) in [(s, -2. * far, at), (plain, at, 2. * far)] {
             let _ = c.save();
             c.rotate(std::f64::consts::FRAC_PI_4);
             c.rectangle(from, -2. * far, to - from, 4. * far);
             c.clip();
             c.rotate(-std::f64::consts::FRAC_PI_4);
-            weighted(c, part, 0., 0., size, weight, ink);
+            one(c, part);
             let _ = c.restore();
         }
         let _ = c.restore();
+    }
+}
+impl Living {
+    pub fn draw(&self, c: &Context, x: f64, y: f64, size: f64, weight: Weight, ink: Rgba) {
+        self.paint(c, (x, y), size, |c, s| weighted(c, s, 0., 0., size, weight, ink));
     }
 }
 

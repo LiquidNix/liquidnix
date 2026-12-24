@@ -3,6 +3,7 @@ mod alert;
 mod app_menus;
 mod apps;
 mod assets;
+mod badges;
 mod bar;
 mod capture;
 mod change;
@@ -12,9 +13,12 @@ mod control;
 mod dock;
 mod disks;
 mod draw;
+mod drops;
 #[allow(dead_code)] // the clock is liquidnix-lock's
 mod font;
 mod games;
+#[allow(dead_code)]
+mod glass_icon;
 mod hypr;
 mod idle;
 mod keys;
@@ -55,6 +59,7 @@ use notify::{Click, Notes};
 use overlay::{Gfx, Overlay};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
+    data_device_manager::{DataDeviceManagerState, data_device::DataDevice},
     delegate_compositor, delegate_layer, delegate_output, delegate_pointer, delegate_registry, delegate_seat, delegate_shm, delegate_subcompositor,
     output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
@@ -178,6 +183,8 @@ pub enum Event {
     Trays(Vec<tray::Owner>),
     /// Something was installed or removed: all apps, and where the icons are.
     Apps(Vec<App>, apps::Themes),
+    /// Flat icons were put on their tiles.
+    Converted,
     /// A right click on an icon in the tray, and then its menu.
     TrayClick(String),
     TrayMenu(String, draw::Rect, Vec<Item>),
@@ -189,6 +196,10 @@ pub enum Event {
     Live(live::Change),
     /// Another window has the focus: its class.
     Front(app_menus::Front),
+    /// The count that an app wants on its icon, and whether it just asked for attention.
+    Badge(String, Option<String>, bool),
+    /// The address of a window that asks for attention.
+    Urgent(String),
     /// Something went wrong that has a question.
     Ask(Box<alert::Question>),
     /// The rows of a menu that watches something.
@@ -268,6 +279,8 @@ pub struct State {
     outputs: OutputState,
     gfx: Gfx,
     seat: Option<wl_seat::WlSeat>,
+    /// For files that are dragged onto the Dock.
+    data: Option<(DataDeviceManagerState, Option<DataDevice>)>,
     pointer: Option<wl_pointer::WlPointer>,
     cursor: Option<(CursorShapeManager, Option<WpCursorShapeDeviceV1>)>,
     keyboard: Option<WlKeyboard>,
@@ -280,10 +293,14 @@ pub struct State {
     /// Its desktop file.
     folders: String,
     trays: Vec<tray::Owner>,
+    /// The counts on the icons, by app.
+    badges: std::collections::HashMap<String, String>,
     /// The icon theme that was asked for.
     theme: Option<String>,
     /// Which state of the installed apps `apps` is.
     stamp: Vec<Option<std::time::SystemTime>>,
+    /// The settings for flat icons, as they are shown.
+    glass: (bool, String),
     windows: Vec<Window>,
     counter: u64,
     docks: dock::Docks,
@@ -417,6 +434,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             shm,
         },
         seat: None,
+        data: DataDeviceManagerState::bind(&globals, &qh).ok().filter(|_| role == "dock").map(|m| (m, None)),
         pointer: None,
         cursor: CursorShapeManager::bind(&globals, &qh).ok().map(|m| (m, None)),
         keyboard: None,
@@ -426,10 +444,12 @@ fn run() -> Result<(), Box<dyn Error>> {
         file_manager: apps::find(&apps, &folders).name,
         folders,
         trays: vec![],
+        badges: Default::default(),
         apps,
         icons: Icons::new(theme.as_deref()),
         theme,
         stamp: apps::stamp(),
+        glass: glass_settings(),
         windows: vec![],
         counter: 0,
         docks: dock::Docks::default(),
@@ -469,6 +489,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 let _ = match line.as_str() {
                     "liquidnix>>minimized" => changes.send(Event::Minimized),
                     "liquidnix>>look" => changes.send(Event::Look),
+                    l if l.starts_with("urgent>>") => changes.send(Event::Urgent(format!("0x{}", &l[8..]))),
                     _ => continue,
                 };
             }
@@ -576,6 +597,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             state.event(e);
         }
     })?;
+    badges::listen(sender.clone());
     let changed = sender.clone();
     settings::watch(move || drop(changed.send(Event::Settings)));
     let signal = event_loop.get_signal();
@@ -697,6 +719,10 @@ fn take_keys(fresh: bool) {
     shortcuts::apply(fresh, &shell, &bar::lock_command(), bar::settings_command);
 }
 
+fn glass_settings() -> (bool, String) {
+    (settings::on("icons.glass"), settings::text("icons.original"))
+}
+
 impl State {
     fn output(&self, name: &str) -> Option<WlOutput> {
         self.outputs.outputs().find(|o| self.outputs.info(o).is_some_and(|i| i.name.as_deref() == Some(name)))
@@ -747,7 +773,7 @@ impl State {
                         Some(scene)
                     }
                     Popup::Switcher(s) if !s.shown => None,
-                    Popup::Switcher(s) => Some(s.scene(look, &self.icons, size)?),
+                    Popup::Switcher(s) => Some(s.scene(look, &self.icons, &self.badges, size)?),
                     Popup::Alert(a) => {
                         let (scene, moving) = a.scene(look, &self.icons)?;
                         more = moving;
@@ -782,7 +808,7 @@ impl State {
                 let mut scene = match &mut m.popup {
                     Popup::Menu(menu) => menu.scene(look, &self.icons, size)?,
                     Popup::Bar(menu, title, titles) => menu.scene_with(look, &self.icons, size, titles.lay(m.top, size.0, self.bars.reserved()).places.get(*title).copied())?,
-                    Popup::Switcher(s) => s.scene(m.overlay.look, &self.icons, m.overlay.size)?,
+                    Popup::Switcher(s) => s.scene(m.overlay.look, &self.icons, &self.badges, m.overlay.size)?,
                     Popup::Control(panel) => control::scene(panel, &self.status, settings::on("focus.on"), look, size, m.top)?.0,
                     Popup::Center | Popup::Spotlight(_) | Popup::Alert(_) => return Ok(()), // above, or closes at once
                 };
@@ -1107,6 +1133,19 @@ impl State {
         }
     }
 
+    /// Flat icons that are new get macOS's tile. One of our processes is enough; the others see the new files (`apps::stamp`).
+    fn convert_icons(&self) {
+        if !self.docks.on || !self.glass.0 {
+            return;
+        }
+        let (theme, sender) = (self.theme.clone(), self.sender.clone());
+        std::thread::spawn(move || {
+            if glass_icon::fill(&apps::load_apps(), &Icons::new(theme.as_deref())) {
+                let _ = sender.send(Event::Converted);
+            }
+        });
+    }
+
     /// If apps were installed or removed, they are read again on another thread: `Event::Apps`.
     fn look_for_new(&mut self) {
         let now = apps::stamp();
@@ -1114,6 +1153,9 @@ impl State {
             return;
         }
         self.stamp = now;
+        self.read_apps();
+    }
+    fn read_apps(&self) {
         let (theme, sender) = (self.theme.clone(), self.sender.clone());
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300)); // an installer writes the icons after the desktop file
@@ -1181,6 +1223,10 @@ impl State {
             Event::Look => self.watch_look(),
             Event::Settings => {
                 draw::set_accent(&settings::text("look.accent"));
+                let glass = glass_settings();
+                if std::mem::replace(&mut self.glass, glass.clone()) != glass {
+                    self.read_apps();
+                }
                 if self.docks.on {
                     return self.place_docks();
                 }
@@ -1212,7 +1258,9 @@ impl State {
                 self.windows.iter_mut().for_each(|w| w.app = apps::find(&self.apps, &w.class).id);
                 self.arrange();
                 self.dirty();
+                self.convert_icons();
             }
+            Event::Converted => self.look_for_new(),
             Event::TrayClick(at) => {
                 let sender = self.sender.clone();
                 std::thread::spawn(move || {
@@ -1250,6 +1298,20 @@ impl State {
             Event::Icon(i) => self.icons.warmed(i),
             Event::Ink(answer) => self.bar_inks(&answer),
             Event::Front(front) => self.bar_app(front),
+            Event::Badge(id, label, asks) => {
+                let id = apps::find(&self.apps, &id).id;
+                if asks {
+                    self.wants_attention(id.clone());
+                }
+                match label { Some(l) => drop(self.badges.insert(id, l)), None => drop(self.badges.remove(&id)) }
+                self.arrange();
+                self.dirty();
+            }
+            Event::Urgent(address) => {
+                if let Some(c) = hypr::clients().iter().find(|c| c.address == address) {
+                    self.wants_attention(apps::find(&self.apps, &c.class).id);
+                }
+            }
             Event::Live(change) => self.bar_live(change),
         }
     }
@@ -1738,6 +1800,7 @@ impl State {
                 self.notes.scroll_by(vertical.absolute, size, top);
                 Outcome::Redraw
             }
+            (PointerEventKind::Axis { vertical, .. }, Popup::Control(panel)) => if panel.scroll_by(vertical.absolute, size, top, at) { Outcome::Redraw } else { Outcome::Nothing },
             (PointerEventKind::Axis { vertical, .. }, Popup::Menu(menu) | Popup::Bar(menu, ..)) => {
                 let steps = if vertical.value120 != 0 { Some(vertical.value120 as f64 / 120.) } else { Some(vertical.discrete as f64).filter(|d| *d != 0.) };
                 menu.wheel(size, at, vertical.absolute, steps, now)
@@ -1852,7 +1915,10 @@ impl State {
             },
             Popup::Alert(a) => a.key(&key),
             Popup::Control(panel) if panel.is_open() => match panel.key(&key) {
-                Some(click) => return self.in_list(click, (0., 0.)),
+                Some(click) => {
+                    panel.reveal(m.overlay.size, m.top);
+                    return self.in_list(click, (0., 0.));
+                }
                 // A second one, while the list is still going, closes the panel
                 None if key == Key::Escape && !panel.back() => Outcome::Close,
                 None if key == Key::Escape => {
@@ -1904,6 +1970,7 @@ impl CompositorHandler for State {
         if let Some(i) = self.docks.of(surface) {
             self.docks.all[i].waiting = false;
         }
+        self.bar_frame(surface);
         for o in self.overlays().filter(|o| o.owns(surface)) {
             o.waiting = false;
         }
@@ -1967,6 +2034,9 @@ impl SeatHandler for State {
         }
         if capability == Capability::Keyboard && self.keyboard.is_none() {
             self.keyboard = Some(seat.get_keyboard(qh, ()));
+        }
+        if let Some((manager, device @ None)) = &mut self.data {
+            *device = Some(manager.get_data_device(qh, &seat));
         }
         self.seat = Some(seat);
     }

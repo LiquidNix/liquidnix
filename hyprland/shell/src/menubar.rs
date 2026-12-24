@@ -1,9 +1,9 @@
 //! Our own menu bar, one surface for each display: the titles on the left and the items
 //! on the right (what they show comes from live.rs). What is behind it, the shade over
 //! the wallpaper and the pill of an open title, comes from ../plugin. Setting `bar.own`; without it Waybar shows the bar (bar.rs).
-use crate::{Event, Popup, State, app_menus, bar, draw::{self, Rect, Rgba, rect}, hypr, live::{self, Live, Sensor}, menu::{Anchor, Menu}, notify, overlay::Gfx, settings, symbols::{self, Battery}, system::Job, tray, tray_host};
+use crate::{Event, Popup, State, app_menus, bar, change::{Living, Sign}, draw::{self, Rect, Rgba, rect}, hypr, live::{self, Live, Sensor}, menu::{Anchor, Menu}, motion::Spring, notify, overlay::Gfx, settings, symbols::{self, Battery}, system::Job, tray, tray_host};
 use cairo::{Context, ImageSurface};
-use calloop::{EventLoop, Interest, Mode, PostAction, generic::Generic};
+use calloop::{EventLoop, Interest, Mode, PostAction, generic::Generic, timer::{TimeoutAction, Timer}};
 use smithay_client_toolkit::{
     compositor::Region,
     seat::pointer::{PointerEvent, PointerEventKind},
@@ -32,6 +32,9 @@ const DESKTOP: (f64, f64, f64) = (26., 28., 16.);
 const URGENT: Rgba = (1., 0.271, 0.227, 1.); // the system's red, #ff453a
 /// The dot of what is in use: SkyLight's PKGSystemStatusIndicatorsLayerGenerator, 7ff8092208b0.
 const DOT: f64 = 5.;
+/// Its springs, 7ff80922cec0: response and damping. And how long it keeps a colour at least, 7ff80922cc30.
+const DOT_SPRING: (f64, f64) = (0.5, 1.);
+const DOT_KEEPS: Duration = Duration::from_secs(3);
 /// An icon of the tray in points, as in Waybar: AppKit shows a picture as large as the app made it, and apps here make them in many sizes.
 const ICON: f64 = 16.;
 /// A wheel's step is 15 in Wayland, and the sound's 5 % as in Waybar.
@@ -49,11 +52,71 @@ pub struct Bar {
     /// The item that the button went down on.
     pressed: Option<String>,
     dirty: bool,
+    /// For the next picture of something that moves.
+    waiting: bool,
     shown: Option<Shown>,
     /// Where the plugin was told that the highlight of the active desktop is.
     mark: Rect,
     /// While it is there, the displays stay on.
     awake: Option<ZwpIdleInhibitorV1>,
+}
+
+/// The name of a picture of `symbols::item`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Name(&'static str);
+impl Sign for Name {
+    fn is_slashed(self, plain: Self) -> bool {
+        // Of the sound, macOS has the line through another symbol than the one with the waves
+        self.0 == "wifi-off" && plain.0.starts_with("wifi-") && plain.0 != "wifi-problem" || (self.0, plain.0) == ("mic-muted", "mic")
+    }
+}
+/// The same symbol with more or less of it filled isn't replaced.
+fn same_symbol(a: &str, b: &str) -> bool {
+    let of = |n: &str| ["wifi-0", "wifi-1", "wifi-2", "wifi-3"].iter().position(|m| *m == n).map(|_| 0).or(["sound-1", "sound-2", "sound-3"].iter().position(|m| *m == n).map(|_| 1));
+    a == b || of(a).is_some() && of(a) == of(b)
+}
+
+/// What is in use, as the window server shows it.
+#[derive(Default)]
+struct Light {
+    wanted: Option<Sensor>,
+    shown: Option<Sensor>,
+    since: Option<Instant>,
+    /// Its size and its opacity.
+    springs: Option<(Spring, Spring)>,
+}
+impl Light {
+    /// What matters more is shown at once, everything else after the time of what is there.
+    fn settle(&mut self, now: Instant) {
+        let kept = self.since.is_some_and(|t| now.duration_since(t) < DOT_KEEPS);
+        let to = |x: f64, target: f64| {
+            let mut s = Spring::new(x);
+            s.response(target, DOT_SPRING.0, DOT_SPRING.1);
+            s
+        };
+        let (size, opacity) = self.springs.map_or((0., 1.), |s| (s.0.x, s.1.x));
+        match self.wanted {
+            Some(w) if self.shown != Some(w) && (self.shown.is_none_or(|s| w < s) || !kept) => (self.shown, self.since) = (Some(w), Some(now)),
+            None if self.shown.is_some() && !kept && self.springs.is_some_and(|s| s.0.target > 0.) => self.springs = Some((to(size, 0.), to(opacity, 0.))),
+            _ => {}
+        }
+        if self.wanted.is_some() && self.springs.is_none_or(|s| s.0.target < 1.) {
+            self.springs = Some((to(size, 1.), to(opacity, 1.)));
+        }
+    }
+    fn step(&mut self, dt: f64) {
+        let Some((size, opacity)) = &mut self.springs else { return };
+        for s in [size, opacity] {
+            s.step(dt);
+            s.rest();
+        }
+        if self.springs.is_some_and(|s| s.0.x == 0. && s.0.target == 0. && s.1.x == 0.) {
+            *self = Light { wanted: self.wanted, ..Default::default() };
+        }
+    }
+    fn moving(&self) -> bool {
+        self.springs.is_some_and(|s| !s.0.settled() || !s.1.settled())
+    }
 }
 
 /// What a bar shows, to see what is different.
@@ -82,7 +145,7 @@ pub struct Bars {
     pub titles: bar::Titles,
     clock: String,
     /// Displays whose wallpaper is light behind the bar.
-    light: HashSet<String>,
+    bright: HashSet<String>,
     timer: Option<OwnedFd>,
     pub live: Live,
     sources: live::Sources,
@@ -93,6 +156,11 @@ pub struct Bars {
     icons: HashMap<String, Rc<Icon>>,
     /// What a wheel has turned over an item, for less than a step.
     turned: f64,
+    /// The symbols that change, by their items.
+    symbols: HashMap<&'static str, Living<Name>>,
+    light: Light,
+    /// When these two last moved.
+    moved: Option<Instant>,
     /// Keep Awake is on. It ends with this process, as Waybar's does.
     awake: bool,
 }
@@ -123,13 +191,14 @@ impl PartialEq for Icon {
 enum Content {
     Icon(Rc<Icon>),
     /// The name of a picture and the width that macOS gives it.
-    Symbol(&'static str, f64),
+    Symbol(Living<Name>, f64),
     Clock(String),
     Battery(Battery, bool),
     /// The desktops, and which one this display shows.
     Desktops(Vec<(String, String, bool)>, String),
     Title(String),
-    Dot(Sensor),
+    /// With its size and its opacity.
+    Dot(Sensor, f64, f64),
     /// A symbol, its width and a number, with room for `most`, so that the bar doesn't move with every number.
     Reading(&'static str, f64, String, &'static str),
 }
@@ -142,7 +211,7 @@ impl Content {
             Content::Reading(_, w, text, most) => ((w + READING_GAP) * k).round() + clock_width(text).max(clock_width(most)),
             Content::Desktops(all, _) => desktops(all, k).last().map_or(0., |p| p.0 + p.1),
             Content::Title(text) => draw::measure(text, bar::text(), "").ceil(),
-            Content::Dot(_) => DOT * k,
+            Content::Dot(..) => DOT * k,
             Content::Clock(text) => clock_width(text) + (AFTER_CLOCK * k).round(),
             Content::Battery(b, number) => (26. * k).round() + if *number { (draw::measure(&percent(b), BATTERY_TEXT * k, "") + BATTERY_GAP * k).ceil() } else { 0. },
         }
@@ -229,24 +298,50 @@ impl Bars {
     fn dirty(&mut self) {
         self.all.iter_mut().for_each(|b| b.dirty = true);
     }
+    /// What the items with a changing symbol show now.
+    fn signs(&self) -> [(&'static str, Option<&'static str>); 4] {
+        [("network", self.live.network), ("volume", self.live.volume), ("mic", self.live.mic), ("awake", Some(if self.awake { "awake" } else { "awake-off" }))]
+    }
+    fn symbol(&self, item: &str, name: &'static str) -> Living<Name> {
+        self.symbols.get(item).copied().unwrap_or(Living::new(Name(name)))
+    }
+    /// Everything that moves goes on, up to now.
+    fn step(&mut self) -> bool {
+        let now = Instant::now();
+        let dt = self.moved.map_or(0., |t| now.duration_since(t).as_secs_f64());
+        self.light.step(dt);
+        self.light.settle(now);
+        for (item, name) in self.signs() {
+            let Some(name) = name else {
+                self.symbols.remove(item);
+                continue;
+            };
+            let living = self.symbols.entry(item).or_insert(Living::new(Name(name)));
+            living.step(dt);
+            if same_symbol(living.now().0, name) { living.becomes(Name(name)) } else { living.show(Name(name)) }
+        }
+        let moving = self.light.moving() || self.symbols.values().any(Living::moving);
+        self.moved = moving.then_some(now);
+        moving
+    }
     /// What an item shows now, or None if there is nothing to show.
     fn content(&self, name: &str, monitor: &str) -> Option<Content> {
         Some(match name {
             "clock" => Content::Clock(self.clock.clone()),
-            "control-center" => Content::Symbol("control-center", 26.), // BentoBoxMenuExtraView, 10026b50e
-            "search" => Content::Symbol("search", 15.),
-            "network" => Content::Symbol(self.live.network?, 22.),      // WiFiMenuExtraView, 1003a2cc8
-            "volume" => Content::Symbol(self.live.volume?, 22.),        // SoundMenuExtraView, 1004c12b0
+            "control-center" => Content::Symbol(Living::new(Name("control-center")), 26.), // BentoBoxMenuExtraView, 10026b50e
+            "search" => Content::Symbol(Living::new(Name("search")), 15.),
+            "network" => Content::Symbol(self.symbol(name, self.live.network?), 22.),      // WiFiMenuExtraView, 1003a2cc8
+            "volume" => Content::Symbol(self.symbol(name, self.live.volume?), 22.),        // SoundMenuExtraView, 1004c12b0
             "battery" => Content::Battery(self.live.battery?, settings::on("bar.battery-percent")),
             // What macOS doesn't have: its symbols, 14 points and as wide as they are, like the other items of Control Center
-            "mic" => self.live.mic.map(|name| Content::Symbol(name, if name == "mic" { 15. } else { 14. }))?,
-            "awake" => Content::Symbol(if self.awake { "awake" } else { "awake-off" }, 23.),
-            "clipboard" => Content::Symbol("clipboard", 19.),
-            "keys" => Content::Symbol("keys", 22.),
+            "mic" => self.live.mic.map(|sign| Content::Symbol(self.symbol(name, sign), if sign == "mic" { 15. } else { 14. }))?,
+            "awake" => Content::Symbol(self.symbol(name, if self.awake { "awake" } else { "awake-off" }), 23.),
+            "clipboard" => Content::Symbol(Living::new(Name("clipboard")), 19.),
+            "keys" => Content::Symbol(Living::new(Name("keys")), 22.),
             "hyde" | "wallpaper" | "theme" if !bar::hyde_there() => return None,
-            "hyde" => Content::Symbol("hyde", 17.),
-            "wallpaper" => Content::Symbol("wallpaper", 21.),
-            "theme" => Content::Symbol("theme", 19.),
+            "hyde" => Content::Symbol(Living::new(Name("hyde")), 17.),
+            "wallpaper" => Content::Symbol(Living::new(Name("wallpaper")), 21.),
+            "theme" => Content::Symbol(Living::new(Name("theme")), 19.),
             "cpu" => Content::Reading("cpu", 18., format!("{}%", self.live.cpu?), "00%"),
             "memory" => Content::Reading("memory", 19., self.live.memory.map(|m| format!("{}.{} GB", m / 10, m % 10))?, "0.0 GB"),
             "cpu-temperature" => Content::Reading("temperature", 12., format!("{}°", self.live.processor?), "00°"),
@@ -255,7 +350,7 @@ impl Bars {
             "brightness" => Content::Reading("brightness", 18., format!("{}%", self.live.brightness?), "00%"),
             "workspaces" => Content::Desktops(Some(self.live.desktops.all.clone()).filter(|a| !a.is_empty())?, self.live.desktops.shown.get(monitor).map(|s| s.0.clone()).unwrap_or_default()),
             "window" => Content::Title(self.live.desktops.shown.get(monitor).map(|s| s.1.clone()).filter(|t| !t.is_empty())?),
-            "privacy" => Content::Dot(self.live.sensors.first()?.0),
+            "privacy" => Content::Dot(self.light.shown?, self.light.springs?.0.x, self.light.springs?.1.x),
             // "bars" chooses among HyDE's layouts for Waybar and would start it beside this bar
             _ => return None,
         })
@@ -348,7 +443,7 @@ impl Bar {
         layer.set_anchor(Edge::TOP | Edge::LEFT | Edge::RIGHT);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         let view = gfx.viewporter.get_viewport(layer.wl_surface(), &gfx.qh, ());
-        Self { layer, view, name, output, scale: 1., size: (0, 0), asked: 0, pressed: None, dirty: true, shown: None, mark: Rect::default(), awake: None }
+        Self { layer, view, name, output, scale: 1., size: (0, 0), asked: 0, pressed: None, dirty: true, waiting: false, shown: None, mark: Rect::default(), awake: None }
     }
     /// Asks for the height that the text and the display's scale need.
     fn fit(&mut self, gfx: &Gfx, scale: f64) -> Result<(), Box<dyn Error>> {
@@ -385,9 +480,15 @@ fn paint(c: &Context, shown: &Shown) {
             Content::Icon(icon) => draw_icon(c, icon, rect(draw::snap(c, i.x), draw::snap(c, (height - i.w) / 2.), i.w, i.w), ink),
             // StatusItemLabel, 1002d6b8a: text stands 15 below the top of the content, which is the line of the titles, and symbols 16
             Content::Clock(text) => drop(draw::text(c, text, size, "Digits", (i.x, base), None, ink)),
-            Content::Symbol(name, _) => symbols::item(c, name, (i.x, i.w), base + k, k, ink),
+            Content::Symbol(sign, _) => {
+                let middle = (i.x + i.w / 2., base + k - 5. * k);
+                sign.paint(c, middle, 14. * k, |c, name| symbols::item(c, name.0, (-i.w / 2., i.w), 5. * k, k, ink));
+            }
             Content::Title(text) => drop(draw::text(c, text, size, "", (i.x, base), None, ink)),
-            Content::Dot(s) => draw::fill(c, rect(i.x, (height - i.w) / 2., i.w, i.w), i.w / 2., dot_colour(*s, dark)),
+            Content::Dot(s, size, opacity) => {
+                let (w, (r, g, b, _)) = (i.w * size, dot_colour(*s, dark));
+                draw::fill(c, rect(i.x + (i.w - w) / 2., (height - w) / 2., w, w), w / 2., (r, g, b, *opacity));
+            }
             Content::Desktops(all, _) => for ((_, name, urgent), at) in all.iter().zip(places_of(c, i, all, k, height)) {
                 if *urgent {
                     draw::fill(c, at, at.h / 2., URGENT);
@@ -479,20 +580,29 @@ impl State {
     }
 
     pub fn draw_bars(&mut self) -> Result<(), Box<dyn Error>> {
-        if !self.bars.all.iter().any(|b| b.dirty) {
+        if !self.bars.all.iter().any(|b| b.dirty && !b.waiting) {
             return Ok(());
         }
+        let moving = self.bars.step();
         for i in 0..self.bars.all.len() {
             let (size, scale) = (self.bars.all[i].size, self.bars.all[i].scale);
-            if !self.bars.all[i].dirty || size.0 == 0 || size.1 == 0 {
+            if !self.bars.all[i].dirty || self.bars.all[i].waiting || size.0 == 0 || size.1 == 0 {
                 continue;
             }
-            let dark = self.bars.light.contains(&self.bars.all[i].name);
+            let dark = self.bars.bright.contains(&self.bars.all[i].name);
             let (items, titles) = (self.bars.here(&self.bars.all[i].name, size.0 as f64), self.bars.laid(size.0 as f64));
             let b = &mut self.bars.all[i];
             b.dirty = false;
             let now = Shown { titles, dark, size: bar::text(), items };
+            if moving {
+                (b.dirty, b.waiting) = (true, true);
+                let surface = b.layer.wl_surface();
+                surface.frame(&self.gfx.qh, surface.clone());
+            }
             if b.shown.as_ref() == Some(&now) {
+                if moving {
+                    b.layer.commit();
+                }
                 continue;
             }
             let picture = draw::canvas(size.0 as f64, size.1 as f64, scale)?;
@@ -530,7 +640,7 @@ impl State {
         if b.size != size {
             (b.size, b.shown) = (size, None);
         }
-        b.dirty = true;
+        (b.dirty, b.waiting) = (true, false);
     }
     pub fn bar_closed(&mut self, layer: &LayerSurface) {
         let surface = layer.wl_surface();
@@ -539,7 +649,7 @@ impl State {
     /// The answer to `liquidnix ink`.
     pub fn bar_inks(&mut self, answer: &str) {
         self.bars.all.iter().filter(|b| b.mark.w > 0.).for_each(Bar::tell_mark); // the plugin may have just come
-        self.bars.light = answer.lines().filter_map(|l| l.strip_suffix(" dark")).map(Into::into).collect();
+        self.bars.bright = answer.lines().filter_map(|l| l.strip_suffix(" dark")).map(Into::into).collect();
         self.bars.dirty();
     }
     /// The displays stay on and the computer awake while a bar is there to ask for it.
@@ -593,8 +703,23 @@ impl State {
             }
         });
     }
+    pub fn bar_frame(&mut self, surface: &WlSurface) {
+        if let Some(i) = self.bars.of(surface) {
+            self.bars.all[i].waiting = false;
+        }
+    }
     pub fn bar_live(&mut self, change: live::Change) {
         if self.bars.live.take(change) {
+            let wanted = self.bars.live.sensors.first().map(|s| s.0);
+            if self.bars.light.wanted != wanted {
+                self.bars.light.wanted = wanted;
+                // It may have to wait for the colour that is there
+                let left = self.bars.light.since.map_or(Duration::ZERO, |t| DOT_KEEPS.saturating_sub(t.elapsed()));
+                let _ = self.events.insert_source(Timer::from_duration(left + Duration::from_millis(10)), |_, _, state| {
+                    state.bars.dirty();
+                    TimeoutAction::Drop
+                });
+            }
             self.bars.dirty();
         }
     }
@@ -829,6 +954,42 @@ unsafe extern "C" {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_dot_grows_keeps_its_colour_and_leaves() {
+        let (start, after) = (Instant::now(), Duration::from_secs_f64);
+        let mut l = Light { wanted: Some(Sensor::Screen), ..Default::default() };
+        l.settle(start);
+        assert!(l.moving() && l.shown == Some(Sensor::Screen));
+        assert_eq!(l.springs.map(|s| (s.0.x, s.1.x)), Some((0., 1.)), "it comes by its size only");
+        l.step(0.25); // critically damped with a response of .5: 1 - (1 + pi) / e^pi
+        assert!((l.springs.unwrap().0.x - 0.8210).abs() < 1e-3);
+        l.step(2.);
+        assert!(!l.moving());
+        l.wanted = Some(Sensor::Camera);
+        l.settle(start + after(0.1));
+        assert_eq!(l.shown, Some(Sensor::Camera), "what matters more doesn't wait");
+        l.wanted = Some(Sensor::Sound);
+        l.settle(start + after(3.));
+        assert_eq!(l.shown, Some(Sensor::Camera));
+        l.settle(start + after(3.2));
+        assert_eq!(l.shown, Some(Sensor::Sound));
+        l.wanted = None;
+        l.settle(start + after(4.));
+        assert!(!l.moving(), "three seconds at least");
+        l.settle(start + after(6.3));
+        l.step(0.25);
+        let s = l.springs.unwrap();
+        assert!((s.0.x - 0.179).abs() < 1e-3 && s.0.x == s.1.x, "it goes by both");
+        l.step(2.);
+        assert!(l.shown.is_none() && !l.moving());
+    }
+
+    #[test]
+    fn another_strength_is_no_other_symbol() {
+        assert!(same_symbol("wifi-0", "wifi-3") && same_symbol("sound-1", "sound-3") && !same_symbol("sound-1", "sound-muted") && !same_symbol("wifi-3", "wifi-off"));
+        assert!(Name("wifi-off").is_slashed(Name("wifi-2")) && !Name("sound-muted").is_slashed(Name("sound-2")));
+    }
 
     fn bars() -> Bars {
         for (key, names) in [("bar.right", "battery volume network search control-center clock"), ("bar.left", ""), ("bar.center", "cpu memory")] {

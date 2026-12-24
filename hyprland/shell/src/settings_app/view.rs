@@ -270,6 +270,7 @@ impl View {
             Control::Hero(_, small) => 20. + 128. + 2. + 32. + if small.is_empty() { 0. } else { 2. + 14. },
             Control::Screens(_, _, moves) => if *moves { 300. } else { 150. },
             Control::Sizes(..) => 85.,
+            Control::Pair(..) => 56.,
             Control::Tiles(all, _) => {
                 let lines = all.len().div_ceil(Self::across()) as f64;
                 2. + lines * TILE.1 + (lines - 1.) * BETWEEN + 2.
@@ -301,7 +302,7 @@ impl View {
             Control::Slider { marks: 0, .. } => 38.,
             Control::Popup(..) | Control::Slider { .. } | Control::Place(..) => 37.,
             Control::Pictures(..) => 10. + 51. + 1. + 14. + 10.,
-            Control::Accent => 76.,
+            Control::Accent => 98.,
             Control::Reset(_) => 44.,
         }
     }
@@ -543,6 +544,7 @@ impl View {
             Control::Screens(all, _, moves) => Self::screens(all, *moves, at).0.iter().rposition(|b| b.has(q)).and_then(on),
             Control::Sizes(all, ..) => (0..all.len()).find(|&i| Self::size(i, all.len(), at).has(q)).and_then(on),
             Control::Tiles(all, _) => (0..all.len()).find(|&i| Self::tile(i, at).has(q)).and_then(on),
+            Control::Pair(..) => (0..2).find(|&i| Self::pair(i, at).grown(4.).has(q)).and_then(on),
             Control::Accent => (0..draw::ACCENTS.len()).find(|&i| { let c = Self::dot(i, at); (c.0 - q.0).hypot(c.1 - q.1) <= 12. }).and_then(on),
             Control::Shortcut(id) if self.field(id, at).grown(3.).has(q) => on(0),
             Control::Reset(_) if Self::button(&r.title, at).has(q) => on(0),
@@ -783,6 +785,7 @@ impl View {
                     }
                     return Some(set(vec![("tray.hidden", json!(hidden.join("\n")))]));
                 }
+                Control::Pair(all, _) => return Some(Effect::Act(all.get(part)?.1.clone())),
                 Control::Pictures(key, all) => return Some(set(vec![(*key, all[part].2.clone())])),
                 Control::Accent => return Some(set(vec![("look.accent", json!(draw::ACCENTS[part].0))])),
                 Control::Shortcut(id) => {
@@ -1485,6 +1488,16 @@ impl View {
                 }
                 taken = 200.;
             }
+            Control::Pair(all, chosen) => {
+                taken = 110.;
+                for (i, (name, _)) in all.iter().enumerate() {
+                    let box_ = Self::pair(i, at);
+                    self.show_file(c, name, box_);
+                    if *chosen == i {
+                        ring(c, box_.grown(4.), 10., accent);
+                    }
+                }
+            }
             Control::Accent => {
                 let now = settings::text("look.accent");
                 for (i, (name, colours)) in draw::ACCENTS.iter().enumerate() {
@@ -1492,6 +1505,10 @@ impl View {
                     draw::circle(c, x, y, 12., (r, g, b, 1.));
                     if *name == now {
                         ring(c, rect(x - 16., y - 16., 32., 32.), 16., accent);
+                        // AccentSwatchLabelLayout, 0x100020c00: in the middle under its colour, but not beyond the last one
+                        let label = name[..1].to_uppercase() + &name[1..];
+                        let (w, end) = (draw::width(&label, 11., "").ceil(), Self::dot(draw::ACCENTS.len() - 1, at).0 + 16.);
+                        draw::text(c, &label, 11., "", ((x - w / 2.).min(end - w), y + 35.), None, look.secondary());
                     }
                 }
             }
@@ -1516,7 +1533,7 @@ impl View {
                 if let Some(app) = file.strip_prefix("app:") { self.show_file(c, app, box_) } else if let Some(face) = file.strip_prefix("face:") { self.face(c, face, &r.title, box_) } else { picture(c, own.as_ref().unwrap_or(file), "", "@2x", box_); }
                 (at.x + 10. + size + if *size > 20. { 8. } else { 10. }, if matches!(&r.control, Control::Thing(t) if t.status.is_some()) { at.y + 23. } else if r.below.is_empty() { at.y + (at.h / 2.).floor() + 5. } else { at.y + 23. })
             }
-            None => (at.x + 10., at.y + 23.),
+            None => (at.x + 10., if matches!(r.control, Control::Pair(..)) { at.y + (at.h / 2.).floor() + 5. } else { at.y + 23. }),
         };
         let room = at.x + at.w - 10. - taken - left;
         draw::text(c, &r.title, 13., "", (left, line), Some(room), look.label());
@@ -1570,6 +1587,10 @@ impl View {
             Self::photo(c, self.look, &self.now, file, at, at.w / 2.);
         }
         let _ = c.restore();
+    }
+    /// The two icons at the end of a row.
+    fn pair(i: usize, at: Rect) -> Rect {
+        rect(RIGHT - 36. - 52. * (1 - i) as f64 - 4., at.y + 10., 36., 36.)
     }
     /// An app's icon, by the name in its desktop file, or a picture of the user's.
     fn show_file(&mut self, c: &Context, name: &str, at: Rect) {

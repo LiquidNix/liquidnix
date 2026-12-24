@@ -141,7 +141,8 @@ struct State {
     face: Option<PathBuf>,
     words: Words,
     secret: Secret,
-    checking: bool,
+    /// Since when, and how many characters it has: their dots stay until there is an answer.
+    checking: Option<(Instant, usize)>,
     hint: String,
     shaking: Option<Instant>,
 
@@ -213,7 +214,7 @@ fn session(services: &str, immediate: bool) -> Result<bool, Box<dyn Error>> {
         user: name,
         words: words(),
         secret: Secret::new(),
-        checking: false,
+        checking: None,
         hint: String::new(),
         shaking: None,
         keyboard: None,
@@ -370,8 +371,9 @@ impl State {
 
     fn field(&self) -> scene::Field {
         scene::Field {
-            typed: self.secret.characters(),
-            caret: !self.checking && self.phase != Phase::Out,
+            typed: self.checking.map_or(self.secret.characters(), |c| c.1),
+            busy: scene::Field::busy(self.checking.map(|c| c.0)),
+            caret: self.checking.is_none() && self.phase != Phase::Out,
             shift: self.shaking.and_then(|t| scene::shake(t.elapsed().as_secs_f64())).unwrap_or(0.),
             hint: self.hint.clone(),
             ..Default::default()
@@ -548,7 +550,7 @@ impl State {
                 }
             }
             Event::Answer(right, said) => {
-                self.checking = false;
+                self.checking = None;
                 if right {
                     return self.unlock();
                 }
@@ -560,12 +562,20 @@ impl State {
     }
 
     fn submit(&mut self) {
-        if self.checking || self.phase != Phase::Locked || self.secret.characters() == 0 {
+        if self.checking.is_some() || self.phase != Phase::Locked || self.secret.characters() == 0 {
             return;
         }
-        self.checking = true;
+        let since = Instant::now();
+        self.checking = Some((since, self.secret.characters()));
         self.hint.clear();
-        self.redraw(); // the dots stay until there is an answer
+        self.redraw();
+        let _ = self.events.insert_source(Timer::from_duration(scene::PATIENCE), move |_, _, state| {
+            if state.checking.is_none_or(|c| c.0 != since) {
+                return TimeoutAction::Drop;
+            }
+            state.redraw();
+            TimeoutAction::ToDuration(crate::draw::SPIN)
+        });
         let (door, sender, secret) = (self.door.clone(), self.sender.clone(), std::mem::replace(&mut self.secret, Secret::new()));
         std::thread::spawn(move || {
             let (right, said) = door.open(&secret);
@@ -575,7 +585,7 @@ impl State {
     }
 
     fn key(&mut self, code: u32, again: bool) {
-        if self.checking || self.phase == Phase::Out {
+        if self.checking.is_some() || self.phase == Phase::Out {
             return;
         }
         let Some(keys) = &mut self.keys else { return };

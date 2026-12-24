@@ -49,12 +49,16 @@ enum Page {
     Keyboard,
     Look,
     Keys,
+    Icons,
     Hyde,
     Apple,
 }
 
 fn pages() -> Vec<Page> {
     let mut all = vec![Page::Keyboard, Page::Look, Page::Keys];
+    if crate::glass_icon::possible() {
+        all.push(Page::Icons);
+    }
     if crate::apps::config_dir().join("hyde").exists() || crate::apps::data_home().join("hyde").exists() {
         all.push(Page::Hyde);
     }
@@ -73,7 +77,7 @@ impl Page {
             Page::Keyboard => Some("first-globe"),
             Page::Look => None, // Setup Assistant has none here either
             Page::Keys => Some("first-command"),
-            Page::Hyde => Some("first-sparkles"),
+            Page::Icons | Page::Hyde => Some("first-sparkles"),
             Page::Apple => Some("first-download"),
         }
     }
@@ -82,6 +86,7 @@ impl Page {
             Page::Keyboard => "Choose Your Keyboard Layout",
             Page::Look => "Choose Your Look",
             Page::Keys => "Keyboard Shortcuts",
+            Page::Icons => "App Icons",
             Page::Hyde => "What Is Different from HyDE",
             Page::Apple => "Apple’s Files",
         }
@@ -91,6 +96,7 @@ impl Page {
             Page::Keyboard => "The layout of your keyboard, as it is printed on the keys. Type the first letters to find it.",
             Page::Look => "Light or dark, for windows, menus and the Dock. You can change this at any time in LiquidNix Settings.",
             Page::Keys => "LiquidNix has the shortcuts of the Mac, with Meta in place of Command. Each one can be changed in LiquidNix Settings.",
+            Page::Icons => "macOS puts icons that weren’t made for it on a tile of glass, and LiquidNix can do that with all your apps. The icons themselves stay as they are, so you can go back at any time.",
             Page::Hyde => "Your HyDE desktop is still there: choose it when you log in. These shortcuts are different here.",
             Page::Apple => "LiquidNix can use the icons, font, symbols, sounds and wallpaper of macOS. They are not part of LiquidNix: this computer takes them out of Apple’s installer, straight from Apple’s server.",
         }
@@ -108,9 +114,12 @@ enum Part {
     Row(usize),
     Dark(bool),
     Switch(usize),
+    Glass,
     License,
 }
 
+/// Page::Icons's.
+const ICONS: (&str, &str, &str) = ("icons.glass", "Convert icons to Liquid Glass", "Apps you install later get the tile too. You can choose for each app in Settings");
 const SWITCHES: [(&str, &str, &str); 2] = [
     ("keys.on", "Use the shortcuts of the Mac", "Meta+Space for Spotlight, Meta+Tab for apps, Control+Up for all windows"),
     ("keys.apps", "Use Meta in apps", "Meta+C, V, X, Z, A, S and others do in every app what Control does"),
@@ -228,6 +237,7 @@ impl First {
             Page::Keyboard => vec![(Part::List, self.list())],
             Page::Look => vec![(Part::Dark(false), self.picture(false)), (Part::Dark(true), self.picture(true))],
             Page::Keys => (0..SWITCHES.len()).map(|i| { let r = self.row(i); (Part::Switch(i), rect(r.x + r.w - 46., r.y + 10., 36., 16.)) }).collect(),
+            Page::Icons => { let r = self.row(0); vec![(Part::Glass, rect(r.x + r.w - 46., r.y + 10., 36., 16.))] }
             Page::Hyde => vec![],
             Page::Apple => vec![(Part::License, self.license())],
         };
@@ -306,6 +316,7 @@ impl First {
             Part::List => {}
             Part::Dark(dark) => set("look.dark", json!(dark)),
             Part::Switch(i) => set(SWITCHES[i].0, json!(!settings::on(SWITCHES[i].0))),
+            Part::Glass => set(ICONS.0, json!(!settings::on(ICONS.0))),
             Part::License => {
                 if let Ok(mut child) = Command::new("xdg-open").arg(LICENSE).stdin(Stdio::null()).process_group(0).spawn() {
                     std::thread::spawn(move || child.wait());
@@ -511,9 +522,10 @@ impl App for First {
         match page {
             Page::Keyboard => self.paint_list(c, active),
             Page::Look => [false, true].into_iter().for_each(|d| self.paint_picture(c, d, d == look.dark)),
-            Page::Keys => {
-                self.box_(c, rect(LEFT, top, WIDTH, 102.));
-                for (i, (key, name, below)) in SWITCHES.iter().enumerate() {
+            page @ (Page::Keys | Page::Icons) => {
+                let all = if page == Page::Keys { &SWITCHES[..] } else { &[ICONS] };
+                self.box_(c, rect(LEFT, top, WIDTH, 51. * all.len() as f64));
+                for (i, (key, name, below)) in all.iter().enumerate() {
                     let r = self.row(i);
                     if i > 0 {
                         draw::fill(c, rect(r.x + 10., r.y - 1., r.w - 20., 1.), 0., look.quinary());
@@ -567,7 +579,7 @@ impl App for First {
             self.paint_button(c, Part::Back, "", active);
         }
         if let Some((part, r)) = self.focus.and_then(|f| self.parts().into_iter().find(|p| p.0 == f)).filter(|_| active) {
-            controls::focused(c, look, r, match part { Part::Back | Part::Go | Part::Skip => 18., Part::Switch(_) => 8., Part::Dark(_) => 8., _ => 2. });
+            controls::focused(c, look, r, match part { Part::Back | Part::Go | Part::Skip => 18., Part::Switch(_) | Part::Glass => 8., Part::Dark(_) => 8., _ => 2. });
         }
         again
     }
@@ -631,9 +643,9 @@ mod tests {
     }
     #[test]
     fn every_text_fits() {
-        for p in [Page::Keyboard, Page::Look, Page::Keys, Page::Hyde, Page::Apple] {
+        for p in [Page::Keyboard, Page::Look, Page::Keys, Page::Icons, Page::Hyde, Page::Apple] {
             let f = First { pages: vec![p], ..blank() };
-            let end = match p { Page::Keyboard => f.list().y + 220., Page::Look => f.picture(true).y + 183., Page::Keys => f.row(2).y, Page::Hyde => f.inside() + 216., Page::Apple => f.license().y + 16. };
+            let end = match p { Page::Keyboard => f.list().y + 220., Page::Look => f.picture(true).y + 183., Page::Keys => f.row(2).y, Page::Icons => f.row(1).y, Page::Hyde => f.inside() + 216., Page::Apple => f.license().y + 16. };
             assert!(end < 537., "{p:?} ends at {end}");
         }
         for w in WAS {

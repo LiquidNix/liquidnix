@@ -20,6 +20,9 @@ mod field;
 #[path = "../font.rs"]
 #[allow(dead_code)]
 mod font;
+#[path = "../glass_icon/mod.rs"]
+#[allow(dead_code)]
+mod glass_icon;
 #[path = "../hypr.rs"]
 #[allow(dead_code)]
 mod hypr;

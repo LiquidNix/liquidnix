@@ -6,6 +6,9 @@ type Points = (f64, f64, f64, f64);
 const DEFAULT: Points = (0.25, 0.1, 0.25, 1.);
 /// kCAMediaTimingFunctionEaseOut: rows of a table that come and go.
 pub const OUT: Points = (0., 0., 0.58, 1.);
+/// kCAMediaTimingFunctionEaseInEaseOut.
+#[allow(dead_code)]
+pub const IN_OUT: Points = (0.42, 0., 0.58, 1.);
 
 fn curve((x1, y1, x2, y2): Points, t: f64) -> f64 {
     let at = |s: f64, a: f64, b: f64| 3. * (1. - s) * (1. - s) * s * a + 3. * (1. - s) * s * s * b + s * s * s;
@@ -28,6 +31,11 @@ pub struct Ease {
 impl Ease {
     pub fn new(at: f64) -> Self {
         Self { from: at, to: at, since: None, time: 0., points: DEFAULT }
+    }
+    /// The same on another curve, from now on.
+    #[allow(dead_code)]
+    pub fn on(self, points: Points) -> Self {
+        Self { points, ..self }
     }
     /// One that goes from 0 to 1 now.
     pub fn begin(time: f64, points: Points) -> Self {

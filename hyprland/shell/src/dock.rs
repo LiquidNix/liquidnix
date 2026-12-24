@@ -1,6 +1,6 @@
 //! The Dock, on one monitor or on several. Geometry: layout.rs. All Docks show the same apps; a minimised window is in the one of
 //! its monitor.
-use crate::{Action, State, alert::Question, apps::{self, App}, draw::{self, Look, Rect, Text, rect}, hypr, layout::{self, DROP, MOVE, SEPARATOR, Side}, menu::{Anchor as MenuAnchor, Item, Menu}, overlay::{Gfx, Marker, Overlay, Recipe, Scene}, settings, trash};
+use crate::{Action, State, alert::Question, apps::{self, App}, badges::{self, Asking}, draw::{self, Look, Rect, Text, rect}, hypr, layout::{self, DROP, MOVE, SEPARATOR, Side}, menu::{Anchor as MenuAnchor, Item, Menu}, overlay::{Gfx, Marker, Overlay, Recipe, Scene}, settings, trash};
 use cairo::{Context, ImageSurface};
 use calloop::timer::{TimeoutAction, Timer};
 use smithay_client_toolkit::{
@@ -214,6 +214,8 @@ pub struct Docks {
     pub settled: bool,
     minimized: Vec<Minimized>,
     launches: Vec<Launch>,
+    /// The apps that want attention.
+    asking: Vec<Asking>,
     trash_full: bool,
     gaps: Vec<Gap>,
     drag: Option<Drag>,
@@ -247,7 +249,7 @@ impl Docks {
         }
     }
     fn hop(&mut self, id: &str, cell: f64) -> f64 {
-        let Some(i) = self.launches.iter().position(|l| l.id == id) else { return 0. };
+        let Some(i) = self.launches.iter().position(|l| l.id == id) else { return self.asking.iter().find(|a| a.id == id).map_or(0., |a| a.hop(cell)) };
         let ms = self.launches[i].start.elapsed().as_secs_f64() * 1000.;
         if ms >= self.launches[i].end.unwrap_or(20. * layout::HOP_MS) {
             return 0.;
@@ -306,6 +308,8 @@ pub struct Dock {
     /// 1: behind the edge of the screen.
     hidden: Fish,
     inside: bool,
+    /// Files are over it, and whether over the Trash, which takes them.
+    pub takes: Option<bool>,
     pub waiting: bool,
     pub dirty: bool,
 }
@@ -365,7 +369,7 @@ impl Dock {
         let view = gfx.viewporter.get_viewport(layer.wl_surface(), &gfx.qh, ());
         Ok(Self {
             layer, view, name, output, side, room, glass, tiles: vec![], markers: vec![], dark_marks: vec![], label: None, look, label_glass, picture: None, width: 0, height: 0, depth, size, magnified, reserved: 0, drawn: (0, 0), mouse: None,
-            hovered: None, pressed: None, press: (Instant::now(), (0., 0.)), menu: None, fish: Fish::at(0.), hidden: Fish::at(settings::on("dock.hide") as u8 as f64), inside: false, waiting: false, dirty: false,
+            hovered: None, pressed: None, press: (Instant::now(), (0., 0.)), menu: None, fish: Fish::at(0.), hidden: Fish::at(settings::on("dock.hide") as u8 as f64), inside: false, takes: None, waiting: false, dirty: false,
         })
     }
 
@@ -415,6 +419,9 @@ impl Dock {
         self.tiles.get(tile).and_then(|t| if let Tile::App(a) | Tile::Passing(a, ..) = t { Some(a) } else { None })
     }
 
+    pub fn over_trash(&self, at: (f64, f64)) -> bool {
+        self.tile_at(at).is_some_and(|i| matches!(self.tiles[i], Tile::Trash))
+    }
     pub fn tile_at(&self, at: (f64, f64)) -> Option<usize> {
         let (x, y) = self.flat(at);
         let hit = |r: &Rect| x >= r.x && x < r.x + r.w && y >= r.y;
@@ -552,6 +559,7 @@ impl State {
                 l.end = Some((l.start.elapsed().as_secs_f64() * 1000. / layout::HOP_MS).ceil() * layout::HOP_MS);
             }
         }
+        self.docks.asking.retain(|a| !self.windows.iter().any(|w| w.app == a.id && w.active)); // looked at
         self.docks.minimized.retain(|m| !m.closing || m.moving());
         let running: Vec<Tile> = self.docks.running.iter().map(|r| {
             let app = apps::find(&self.apps, &r.id);
@@ -627,6 +635,24 @@ impl State {
         self.arrange();
     }
 
+    /// A window that Hyprland calls urgent, or an app that says so: its icon bounces until the app is looked at.
+    pub fn wants_attention(&mut self, id: String) {
+        if !self.docks.on || id.is_empty() || self.docks.asking.iter().any(|a| a.id == id) || self.windows.iter().any(|w| w.app == id && w.active) {
+            return;
+        }
+        self.docks.asking.push(Asking { id, since: Instant::now() });
+        self.docks.dirty();
+        // While it rests nothing is drawn, so somebody has to begin again
+        let _ = self.events.insert_source(Timer::from_duration(Duration::from_secs(60)), |_, _, state| {
+            state.docks.dirty();
+            match state.docks.asking.iter().filter_map(Asking::rest).min_by(f64::total_cmp) {
+                Some(t) => TimeoutAction::ToDuration(Duration::from_secs_f64(t + 0.01)),
+                None if state.docks.asking.is_empty() => TimeoutAction::Drop,
+                None => TimeoutAction::ToDuration(Duration::from_secs(4)),
+            }
+        });
+    }
+
     pub fn watch_look(&mut self) {
         for d in &mut self.docks.all {
             let look = hypr::monitor(Some(&d.name)).look;
@@ -673,7 +699,7 @@ impl State {
         }).collect();
         let (drag, trash_full, plain) = (&self.docks.drag, self.docks.trash_full, self.docks.plain || self.docks.all[i].look.plain);
         let hand = drag.as_ref().filter(|d| !d.shown && d.dock == self.docks.all[i].name).map(|d| (d.app.icon.clone(), d.from));
-        let busy = !self.docks.launches.is_empty() || self.docks.gaps.iter().any(|g| g.move_.moving()) || self.docks.dots.iter().any(|d| d.1.moving())
+        let busy = !self.docks.launches.is_empty() || self.docks.asking.iter().any(|a| a.rest().is_none()) || self.docks.gaps.iter().any(|g| g.move_.moving()) || self.docks.dots.iter().any(|d| d.1.moving())
             || self.docks.all[i].tiles.iter().any(|t| matches!(t, Tile::Passing(..) | Tile::Space(_)));
         let d = &mut self.docks.all[i];
         let gfx = &mut self.gfx;
@@ -704,7 +730,13 @@ impl State {
                 let dark = d.menu == Some(t) || d.pressed == Some(t) && d.hovered == Some(t);
                 let icon = |name: &str, r: Rect| if dark { draw::darkened(&c, self.icons.get(name), r) } else { draw::image(&c, self.icons.get(name), r, 1.) };
                 match tile {
-                    Tile::App(app) => icon(&app.icon, d.turned(dock.contents[t].moved(0., -hops[t]))),
+                    Tile::App(app) => {
+                        let r = d.turned(dock.contents[t].moved(0., -hops[t]));
+                        icon(&app.icon, r);
+                        if let Some(label) = self.badges.get(&app.id) {
+                            badges::draw(&c, r, label);
+                        }
+                    }
                     Tile::Passing(app, size, alpha) => {
                         // As large as the tile's room, about the middle of its full height
                         let full = &dock.tiles[t];
@@ -712,6 +744,7 @@ impl State {
                         let r = d.turned(rect(full.x + full.w / 2. - side / 2., dock.contents[t].y + (dock.contents[t].h - side) / 2. - hops[t], side, side));
                         draw::image(&c, self.icons.get(&app.icon), r, *alpha);
                     }
+                    Tile::Trash if d.takes == Some(true) => draw::darkened(&c, self.icons.get(TRASH[trash_full as usize]), *r),
                     Tile::Trash => icon(TRASH[trash_full as usize], *r),
                     Tile::Gap(place, _) => {
                         if let Some((name, _)) = hand.as_ref().filter(|h| h.1 == *place) {
